@@ -107,6 +107,7 @@
 #endif
 
 #if defined(AK_OS_LINUX)
+#    include <UI/Qt/MediaSessionPlatformBackendMPRIS.h>
 #    include <UI/Qt/DefaultBrowserLinux.h>
 #    include <UI/Qt/X11Window.h>
 #endif
@@ -2414,6 +2415,8 @@ OwnPtr<WebView::MediaSessionPlatformBackend> Application::create_media_session_p
         return {};
     }
     backend = windows_backend.release_value();
+#elif defined(AK_OS_LINUX)
+    backend = make<MediaSessionPlatformBackendMPRIS>();
 #endif
     if (!backend)
         return {};
