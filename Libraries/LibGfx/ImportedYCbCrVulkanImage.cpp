@@ -216,10 +216,21 @@ static bool image_is_laid_out_as_exported(VkDevice device, VkImage image, LinuxD
     return true;
 }
 
+static bool misplaces_explicitly_laid_out_tiled_planes(VulkanContext const& context)
+{
+    static constexpr u32 NVIDIA_VENDOR_ID = 0x10de;
+    VkPhysicalDeviceProperties properties {};
+    vkGetPhysicalDeviceProperties(context.physical_device, &properties);
+    return properties.vendorID == NVIDIA_VENDOR_ID;
+}
+
 // A modifier fixes how a device lays out an image of a given size and format, so the driver's own layout matches the
 // exporter's whenever both images were made alike. Explicit plane layouts are the only way to describe one that does
-// not match, but NVIDIA's driver (615.71) misplaces the planes of an image given them under a tiled modifier, so they
-// are given only for linear images, where the pitch is the exporter's to choose.
+// not match, but NVIDIA's driver (615.71) misplaces the planes of an image given them under a tiled modifier, so there
+// they are given only for linear images, where the pitch is the exporter's to choose. Other drivers are given them
+// under tiled modifiers too, and refuse to create the image if they cannot lay it out so. Their word is taken for it,
+// since RADV (Mesa 25) reports the planes of its own surface, not those of a multi-planar image, as the layout of a
+// tiled image's memory planes.
 static ErrorOr<VkImage> create_image_laid_out_as_exported(VulkanContext const& context, VkFormat format, VkImageCreateFlags flags, LinuxDmaBufHandle const& dma_buf)
 {
     auto image = TRY(create_image(context, format, flags, dma_buf, PlaneLayoutSource::ChosenByDriver));
@@ -227,8 +238,11 @@ static ErrorOr<VkImage> create_image_laid_out_as_exported(VulkanContext const& c
         return image;
     vkDestroyImage(context.logical_device, image, nullptr);
 
-    if (dma_buf.modifier != DRM_FORMAT_MOD_LINEAR)
-        return Error::from_string_literal("The Vulkan device lays out the dma-buf's tiled image differently from its exporter");
+    if (dma_buf.modifier != DRM_FORMAT_MOD_LINEAR) {
+        if (misplaces_explicitly_laid_out_tiled_planes(context))
+            return Error::from_string_literal("The Vulkan device lays out the dma-buf's tiled image differently from its exporter");
+        return create_image(context, format, flags, dma_buf, PlaneLayoutSource::GivenExplicitly);
+    }
     image = TRY(create_image(context, format, flags, dma_buf, PlaneLayoutSource::GivenExplicitly));
     if (image_is_laid_out_as_exported(context.logical_device, image, dma_buf))
         return image;
