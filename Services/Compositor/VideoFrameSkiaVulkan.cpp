@@ -110,7 +110,10 @@ sk_sp<SkImage> sk_image_from_video_surface(Media::VideoSurface const& surface, M
     auto color_type = kRGB_888x_SkColorType;
     if (imported->format() == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16)
         color_type = kRGBA_1010102_SkColorType;
-    return SkImages::BorrowTextureFrom(gr_context, backend_texture, kTopLeft_GrSurfaceOrigin, color_type, kOpaque_SkAlphaType, Gfx::to_skia_color_space(color_space_of(cicp)), release_image, imported.leak_ptr());
+    auto image = SkImages::BorrowTextureFrom(gr_context, backend_texture, kTopLeft_GrSurfaceOrigin, color_type, kOpaque_SkAlphaType, Gfx::to_skia_color_space(color_space_of(cicp)), release_image, imported.leak_ptr());
+    if (!image)
+        dbgln("Could not wrap an imported video surface as an image");
+    return image;
 }
 
 void video_surface_image_will_show_new_frame(SkImage& image)

@@ -1,0 +1,16 @@
+diff --git a/src/gpu/ganesh/vk/GrVkCaps.cpp b/src/gpu/ganesh/vk/GrVkCaps.cpp
+--- a/src/gpu/ganesh/vk/GrVkCaps.cpp
++++ b/src/gpu/ganesh/vk/GrVkCaps.cpp
+@@ -1544,6 +1544,12 @@
+     GR_VK_CALL(interface, GetPhysicalDeviceFormatProperties(physDev, format, &props));
+     InitFormatFlags(props.linearTilingFeatures, &fLinearFlags);
+     InitFormatFlags(props.optimalTilingFeatures, &fOptimalFlags);
++    // A format sampled through a YCbCr conversion is only ever wrapped, and its sampler takes the filters the format
++    // allows from the conversion, so it is texturable without linear filtering, which RADV does not offer for it.
++    if (skgpu::VkFormatNeedsYcbcrSampler(format) &&
++        SkToBool(VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT & props.optimalTilingFeatures)) {
++        fOptimalFlags = fOptimalFlags | kTexturable_Flag;
++    }
+     if (fOptimalFlags & kRenderable_Flag) {
+         this->initSampleCounts(contextOptions, interface, physDev, properties, format);
+     }

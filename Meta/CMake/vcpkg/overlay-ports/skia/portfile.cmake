@@ -25,6 +25,7 @@ vcpkg_from_github(
 
         015-dont-merge-dmsaa-and-texture-barrier-ops-tasks.patch
         016-direct3d-plane-slice.patch
+        017-texture-ycbcr-formats-without-linear-filtering.patch
 )
 
 # De-vendor
