@@ -170,6 +170,8 @@ struct Hub::InitialState {
     Vector<URL::URL> urls;
     Vector<ByteString> raw_urls;
     WebView::NewWindow new_window;
+    Optional<URL::URL> web_app_url;
+    Optional<ByteString> web_app_id;
     ByteString crash_report_directory;
     Optional<u16> devtools_port;
     ByteString profile_identifier;

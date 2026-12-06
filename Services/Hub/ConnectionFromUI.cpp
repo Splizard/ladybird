@@ -638,6 +638,8 @@ Messages::HubServer::InitializeResponse ConnectionFromUI::initialize()
     state.urls = options.urls;
     state.raw_urls = options.raw_urls;
     state.new_window = options.new_window;
+    state.web_app_url = options.web_app_url;
+    state.web_app_id = options.web_app_id;
     state.crash_report_directory = WebView::CrashReportStore::the().directory();
     state.devtools_port = options.devtools_port;
     auto const& profile = Application::profile();

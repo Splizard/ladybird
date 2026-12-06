@@ -3290,6 +3290,16 @@ void WebContentPage::did_request_navigation_start(Web::HTML::CrossProcessId navi
         return;
     }
 
+    // AD-HOC: The app of a website hands the links that lead off the site to the default browser.
+    if (target_navigable->navigation_leaves_web_app(url, start_request->user_involvement, start_request->csp_navigation_type)) {
+        async_navigation_ended(navigable_id, navigation_id);
+        target_navigable->open_in_default_browser_instead_of_navigating(url, [weak_navigable = target_navigable->make_weak_ptr(), url] {
+            if (weak_navigable)
+                weak_navigable->navigate(url);
+        });
+        return;
+    }
+
     target_navigable->admit_navigation(start_request.release_value(), move(source), *this);
 }
 
@@ -4200,6 +4210,10 @@ Messages::WebContentClient::DidRequestNewWebViewResponse WebContentPage::did_req
         window_handle = PictureInPictureManager::the().open_window(*this, *picture_in_picture_navigable, traversable, hints.picture_in_picture_window->video_size);
     } else if (view().on_new_web_view) {
         window_handle = view().on_new_web_view(activate_tab, hints, traversable);
+
+        // AD-HOC: The app of a website hands such a tab's link to the default browser, if it leads off the site.
+        if (auto new_view = traversable.view(); new_view.has_value() && no_opener && !hints.popup && Application::browser_options().web_app_url.has_value())
+            new_view->set_is_unreachable_tab_opened_by_web_app();
     }
 
     if (!traversable.view().has_value()) {

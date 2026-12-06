@@ -32,6 +32,9 @@
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/StringUtils.h>
+#if defined(AK_OS_LINUX)
+#    include <UI/Qt/WebAppInstaller.h>
+#endif
 #include <UI/Qt/SystemAppearance.h>
 #if defined(AK_OS_MACOS)
 #    include <UI/Qt/MacWindow.h>
@@ -64,6 +67,11 @@
 #include <QSurfaceFormat>
 #include <QTabBar>
 #include <QTimer>
+#if defined(AK_OS_LINUX)
+#    include <QInputDialog>
+#    include <QLineEdit>
+#    include <QMessageBox>
+#endif
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidget>
@@ -77,6 +85,7 @@
 namespace Ladybird {
 
 static constexpr int LADYBIRD_MENU_WIDTH = 280;
+static constexpr int WEB_APP_WINDOW_SHOW_DELAY_IN_MILLISECONDS = 150;
 static constexpr int WINDOW_RESIZE_BORDER_WIDTH = 6;
 static constexpr int WINDOW_RESIZE_CORNER_WIDTH = WINDOW_RESIZE_BORDER_WIDTH * 2;
 static constexpr int WINDOW_CORNER_RADIUS = 6;
@@ -471,6 +480,12 @@ BrowserWindow::BrowserWindow(Vector<URL::URL> const& initial_urls, IsPopupWindow
     setCentralWidget(main_widget);
     setContextMenuPolicy(Qt::PreventContextMenu);
 
+    // The window of a website's app shows the website and nothing of the browser.
+    if (Application::is_web_app()) {
+        m_tabs_container->set_tab_bar_visible(false);
+        m_tabs_container->update_bookmarks_bar_visibility();
+    }
+
     // The first tab was made current before the tabs were in the window, so its focus never reached the window. Without
     // it, the window would give the focus to its first focusable widget once it is activated, rather than to the page.
     if (m_current_tab)
@@ -569,6 +584,18 @@ void BrowserWindow::initialize_ladybird_menu()
 
     m_ladybird_menu->addMenu(application.history_menu());
     m_ladybird_menu->addMenu(application.bookmarks_menu());
+#if defined(AK_OS_LINUX)
+    if (m_is_private == WebView::IsPrivate::No && !Application::is_web_app()) {
+        auto* install_web_app_action = m_ladybird_menu->addAction("Install Site as App…");
+        QObject::connect(install_web_app_action, &QAction::triggered, this, [this] {
+            install_current_site_as_app();
+        });
+        // NB: Only a website can be an app, which a page of the browser's own is not.
+        QObject::connect(m_ladybird_menu, &QMenu::aboutToShow, install_web_app_action, [this, install_web_app_action] {
+            install_web_app_action->setEnabled(m_current_tab && can_install_web_app(m_current_tab->url()));
+        });
+    }
+#endif
     auto* downloads_action = add_menu_action(*m_ladybird_menu, "Downloads"sv, [this] {
         toolbar().show_downloads_popover();
     });
@@ -591,6 +618,31 @@ void BrowserWindow::initialize_ladybird_menu()
 
     m_tabs_container->ladybird_button().setMenu(m_ladybird_menu);
 }
+
+#if defined(AK_OS_LINUX)
+void BrowserWindow::install_current_site_as_app()
+{
+    if (!m_current_tab || !can_install_web_app(m_current_tab->url()))
+        return;
+    auto url = m_current_tab->url();
+    auto icon = m_current_tab->favicon();
+
+    auto accepted = false;
+    auto name = QInputDialog::getText(this, tr("Install Site as App"),
+        tr("%1 opens in a window of its own, signed in separately from the browser. Links to other sites open in your default browser.\n\nName of the app:").arg(qstring_from_ak_string(url.serialized_host())),
+        QLineEdit::Normal, m_current_tab->title(), &accepted)
+                    .trimmed();
+    if (!accepted || name.isEmpty())
+        return;
+
+    auto installed = install_web_app(name, url, icon);
+    if (installed.is_error()) {
+        QMessageBox::warning(this, tr("Install Site as App"), tr("%1 could not be installed: %2").arg(name, qstring_from_ak_string(MUST(String::formatted("{}", installed.error())))));
+        return;
+    }
+    QMessageBox::information(this, tr("Install Site as App"), tr("%1 is now among your applications. To remove it, delete %2.").arg(name, installed.value().desktop_file_path));
+}
+#endif
 
 enum class TabLayoutChoice : u8 {
     AlongTheTop,
@@ -831,6 +883,11 @@ Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, Optional
     if (!hub_view_id.has_value())
         return create_new_tab(activate_tab, TabLocation::end());
 
+    if (Application::is_web_app() && m_tabs_container->count() > 0) {
+        auto& window = Application::the().new_window({}, Application::the().configuration_for_new_window(), IsPopupWindow::No, m_is_private, hub_view_id);
+        return *window.current_tab();
+    }
+
     auto* tab = new Tab(this, hub_view_id);
 
     // FIXME: Merge with other overload
@@ -853,7 +910,8 @@ FullscreenMode& BrowserWindow::fullscreen_mode()
 
 bool BrowserWindow::uses_client_side_decorations()
 {
-    return !use_native_macos_window_controls() && Application::settings().config_variable_as_bool(WebView::ConfigVariableID::UseClientSideWindowDecorations);
+    // NB: The window of a website's app has no chrome to hold window controls, so the desktop decorates it.
+    return !use_native_macos_window_controls() && !Application::is_web_app() && Application::settings().config_variable_as_bool(WebView::ConfigVariableID::UseClientSideWindowDecorations);
 }
 
 bool BrowserWindow::has_chrome_in_titlebar()
@@ -863,6 +921,12 @@ bool BrowserWindow::has_chrome_in_titlebar()
 
 Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation location)
 {
+    // The window of a website's app shows one page, so another page gets another window.
+    if (Application::is_web_app() && m_tabs_container->count() > 0) {
+        auto& window = Application::the().new_window({}, Application::the().configuration_for_new_window(), IsPopupWindow::No, m_is_private);
+        return window.create_new_tab(Web::HTML::ActivateTab::Yes, TabLocation::end());
+    }
+
     cancel_window_close_preflight();
 
     auto* tab = new Tab(this);
@@ -965,6 +1029,16 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
             };
             auto& window = Application::the().new_window({}, configuration, IsPopupWindow::Yes, m_is_private, hub_view_id);
             window.place_popup_window(hints, *screen());
+            return;
+        }
+        if (Application::is_web_app()) {
+            // The Hub closes the view at once if it was opened for a link that the default browser takes, which is
+            // only known when the page navigates it. The window waits to see, rather than flash on the screen.
+            auto& window = Application::the().new_window({}, Application::the().configuration_for_new_window(), IsPopupWindow::No, m_is_private, hub_view_id, ShowWindow::No);
+            QTimer::singleShot(WEB_APP_WINDOW_SHOW_DELAY_IN_MILLISECONDS, &window, [window = &window] {
+                window->show();
+                window->bring_to_front();
+            });
             return;
         }
         create_new_tab(activate_tab, hub_view_id);
@@ -1458,6 +1532,12 @@ int BrowserWindow::tab_index(Tab* tab)
 
 void BrowserWindow::update_window_title(QString const& title)
 {
+    // The window of a website's app is the app's, and is named as the app names itself.
+    if (Application::is_web_app()) {
+        setWindowTitle(title);
+        return;
+    }
+
     char const* format = is_private() == WebView::IsPrivate::Yes
         ? "%1 - " BROWSER_PRODUCT_NAME " (Private)"
         : "%1 - " BROWSER_PRODUCT_NAME;
@@ -1478,6 +1558,9 @@ void BrowserWindow::tab_favicon_changed(int index, QIcon const& icon)
     if (index < 0)
         return;
     m_tabs_container->set_tab_icon(index, icon);
+    // NB: A desktop that does not take the icon from the app's desktop file shows the website's.
+    if (Application::is_web_app() && !icon.isNull())
+        setWindowIcon(icon);
 }
 
 void BrowserWindow::update_chrome_style()
@@ -1654,7 +1737,7 @@ void BrowserWindow::hide_temporary_menu_bar()
 
 void BrowserWindow::update_menu_bar_visibility()
 {
-    auto show_menu_bar = show_menu_bar_option_available() && (Application::settings().appearance().show_menu_bar || m_menu_bar_temporarily_visible);
+    auto show_menu_bar = !Application::is_web_app() && show_menu_bar_option_available() && (Application::settings().appearance().show_menu_bar || m_menu_bar_temporarily_visible);
 
     // Update the controls first so the menu bar measures its corner widgets with the controls visible when shown.
     if (m_menu_bar_window_controls)
@@ -1931,7 +2014,7 @@ void BrowserWindow::exit_fullscreen()
     if (!current_tab())
         return;
 
-    m_tabs_container->set_tab_bar_visible(true);
+    m_tabs_container->set_tab_bar_visible(!Application::is_web_app());
 
     // A full-screen window is no longer maximized, so it has to ask to be maximized again. On macOS, the window is
     // zoomed again as it leaves full screen, and asking for the normal state would then unzoom it.

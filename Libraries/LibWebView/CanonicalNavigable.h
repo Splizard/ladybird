@@ -120,6 +120,12 @@ public:
     void navigate(URL::URL, Web::HTML::DocumentResource = {}, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
     Web::HTML::PreparedNavigationDescriptor prepare_navigation(URL::URL, Web::HTML::DocumentResource = {}, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
     void begin_navigation(Web::HTML::PreparedNavigationDescriptor, RefPtr<WebContentPage> source_page = {});
+    // Whether the navigation is a link out of the website the browser is the app of, which the default browser opens.
+    bool navigation_leaves_web_app(URL::URL const&, Web::HTML::UserNavigationInvolvement, Web::ContentSecurityPolicy::Directives::NavigationType) const;
+    // Has the default browser open the URL, and closes a tab that was opened only to navigate to it. Failing is
+    // reported for a navigation of a tab that stays, which can then go on.
+    void open_in_default_browser_instead_of_navigating(URL::URL const&, Function<void()> on_failure);
+    void begin_navigation_within_browser(Web::HTML::PreparedNavigationDescriptor, RefPtr<WebContentPage> source_page = {});
     void admit_navigation(Web::HTML::NavigationStartRequest, Optional<WebContentPage::SourceOfNavigation>, WebContentPage& worker);
 
     CanonicalBrowsingContext::BrowsingContextAndDocument obtain_a_browsing_context_to_use_for_a_navigation_response(NavigationParams const&);

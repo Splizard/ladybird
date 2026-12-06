@@ -332,6 +332,12 @@ public:
 
     virtual void resolve_external_url_handler(URL::URL const&, ExternalURLHandlerCallback callback) const { callback(nullptr); }
 
+    // Whether the browser is the app of a website, and the URL is a web page of another site.
+    bool url_leaves_web_app(URL::URL const&) const;
+    // Opens the URL the way the desktop opens links, which is not in the app of a website. Failing is reported once
+    // it is known that nothing opened the URL.
+    void open_url_in_default_browser(URL::URL const&, Function<void()> on_failure) const;
+
     ChildIdentity add_child_process(Process&&);
 
     // FIXME: Should these methods be part of Application, instead of deferring to ProcessManager?

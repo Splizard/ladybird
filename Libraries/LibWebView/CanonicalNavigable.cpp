@@ -194,8 +194,62 @@ Web::HTML::PreparedNavigationDescriptor CanonicalNavigable::prepare_navigation(U
     };
 }
 
-// Continue the navigate algorithm at step 9 with the values prepared by steps 1-7.
+bool CanonicalNavigable::navigation_leaves_web_app(URL::URL const& url, Web::HTML::UserNavigationInvolvement user_involvement, Web::ContentSecurityPolicy::Directives::NavigationType csp_navigation_type) const
+{
+    if (!is_top_level_traversable() || !Application::the().url_leaves_web_app(url))
+        return false;
+
+    // A tab the app opened for a link, with no way to reach it afterwards, is that link opened elsewhere. A window
+    // the app keeps hold of is part of the app, as is one that signs the user in. Any other tab that has yet to show
+    // a page was opened by the browser, which chose to show the page in the app.
+    if (active_document().is_initial_about_blank()) {
+        auto view = top_level_traversable().view();
+        return view.has_value() && view->is_unreachable_tab_opened_by_web_app();
+    }
+
+    // The user following a link from the app to another site leaves the app. Where the app takes itself is the app's
+    // business, as are forms it sends, and so is a link between pages that are both outside of it, which the app
+    // went to by itself.
+    return user_involvement == Web::HTML::UserNavigationInvolvement::Activation
+        && csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::Other
+        && !Application::the().url_leaves_web_app(active_document_url());
+}
+
+void CanonicalNavigable::open_in_default_browser_instead_of_navigating(URL::URL const& url, Function<void()> on_failure)
+{
+    auto opened_tab_for_link = active_document().is_initial_about_blank();
+    // NB: Without a browser to open the link, the app opens it after all.
+    Application::the().open_url_in_default_browser(url, [url, on_failure = move(on_failure), opened_tab_for_link] {
+        if (opened_tab_for_link)
+            Application::the().open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes);
+        else
+            on_failure();
+    });
+
+    // The tab opened for the link has nothing to show.
+    if (opened_tab_for_link) {
+        if (auto view = top_level_traversable().view(); view.has_value() && view->on_close)
+            view->on_close();
+    }
+}
+
 void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescriptor navigation, RefPtr<WebContentPage> source_page)
+{
+    // AD-HOC: The app of a website hands the links that lead off the site to the default browser.
+    if (!navigation_leaves_web_app(navigation.url, navigation.user_involvement, navigation.csp_navigation_type)) {
+        begin_navigation_within_browser(move(navigation), move(source_page));
+        return;
+    }
+
+    auto url = navigation.url;
+    open_in_default_browser_instead_of_navigating(url, [weak_this = make_weak_ptr(), navigation = move(navigation), source_page = move(source_page)]() mutable {
+        if (weak_this)
+            weak_this->begin_navigation_within_browser(move(navigation), move(source_page));
+    });
+}
+
+// Continue the navigate algorithm at step 9 with the values prepared by steps 1-7.
+void CanonicalNavigable::begin_navigation_within_browser(Web::HTML::PreparedNavigationDescriptor navigation, RefPtr<WebContentPage> source_page)
 {
     auto& traversable = top_level_traversable();
     auto const& url = navigation.url;

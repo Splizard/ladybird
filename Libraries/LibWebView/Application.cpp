@@ -349,6 +349,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     Optional<StringView> profile_name;
     Optional<StringView> profile_path;
     bool temporary_profile = false;
+    Optional<StringView> web_app_url;
+    Optional<StringView> web_app_id;
     bool allow_popups = false;
     bool disable_scripting = false;
     bool disable_sql_database = false;
@@ -458,6 +460,8 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(profile_name, "Select or create a named profile", "profile", 0, "name");
     args_parser.add_option(profile_path, "Use a self-contained profile at an absolute path", "profile-path", 0, "path");
     args_parser.add_option(temporary_profile, "Use a temporary profile that is removed on clean shutdown", "temporary-profile");
+    args_parser.add_option(web_app_url, "Open the website as an app, in a window of its own that hands links to other sites to the default browser", "app", 0, "url");
+    args_parser.add_option(web_app_id, "The name of the desktop file of the app opened by --app, without its extension", "app-id", 0, "id");
 #endif
     args_parser.add_option(allow_popups, "Disable popup blocking by default", "allow-popups");
     args_parser.add_option(disable_scripting, "Disable scripting by default", "disable-scripting");
@@ -566,6 +570,10 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.parse(m_arguments);
     if (private_window && !new_window)
         return Error::from_string_literal("--private requires --new-window");
+    if (web_app_url.has_value() && (new_window || headless_mode.has_value()))
+        return Error::from_string_literal("--app cannot be combined with --new-window or --headless");
+    if (web_app_id.has_value() && !web_app_url.has_value())
+        return Error::from_string_literal("--app-id requires --app");
 
     m_stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird"sv));
 
@@ -628,6 +636,15 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
         .disable_sandbox = disable_sandbox ? DisableSandbox::Yes : DisableSandbox::No,
         .force_video_decoder_server = force_video_decoder_server ? ForceVideoDecoderServer::Yes : ForceVideoDecoderServer::No,
     };
+
+    if (web_app_url.has_value()) {
+        auto url = sanitize_url(*web_app_url);
+        if (!url.has_value() || !url->scheme().is_one_of("http"sv, "https"sv))
+            return Error::from_string_literal("--app needs the http or https URL of a website");
+        m_browser_options.web_app_url = url.release_value();
+        if (web_app_id.has_value())
+            m_browser_options.web_app_id = web_app_id->to_byte_string();
+    }
 
     if (web_content_memory_limit_in_mebibytes.has_value()) {
         if (*web_content_memory_limit_in_mebibytes > NumericLimits<u64>::max() / MiB)
@@ -732,13 +749,17 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     }
 
     m_browser_options.urls = sanitize_urls(m_browser_options.raw_urls);
+    // An app always starts at its website, and URLs it is given besides are for the default browser.
+    if (m_browser_options.web_app_url.has_value())
+        m_browser_options.urls = { *m_browser_options.web_app_url };
     m_request_server_options.cache_path = profile().paths().cache;
     m_web_content_options.cache_path = profile().paths().cache;
 
     m_content_blocker_lists_directory = LexicalPath::join(profile().paths().data, "ContentBlocking/Lists"sv).string();
     rebuild_content_blocker_list_paths();
 
-    if (!m_settings->first_run_complete() && !m_browser_options.headless_mode.has_value()
+    // NB: An app has no tab to welcome the user in.
+    if (!m_settings->first_run_complete() && !m_browser_options.headless_mode.has_value() && !m_browser_options.web_app_url.has_value()
         && !m_browser_options.webdriver_browser_endpoint.has_value() && m_browser_options.new_window != NewWindow::Private) {
         if (m_browser_options.raw_urls.is_empty())
             m_browser_options.urls = { URL::about_welcome() };
@@ -1177,6 +1198,33 @@ void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTa
 {
     if (auto view = open_blank_new_tab(activate_tab, source_view); view.has_value())
         view->load_from_browser_ui(url);
+}
+
+bool Application::url_leaves_web_app(URL::URL const& url) const
+{
+    auto const& web_app_url = m_browser_options.web_app_url;
+    if (!web_app_url.has_value())
+        return false;
+    // NB: What is not a web page, such as about:blank or a blob the app made, is no link to another site.
+    if (!url.scheme().is_one_of("http"sv, "https"sv))
+        return false;
+    // NB: An app is often spread over the hosts of its site, as one that signs the user in on another host than it
+    //     runs on.
+    return !url.origin().is_same_site(web_app_url->origin());
+}
+
+void Application::open_url_in_default_browser(URL::URL const& url, Function<void()> on_failure) const
+{
+    resolve_external_url_handler(url, [url, on_failure = move(on_failure)](RefPtr<ExternalURLHandler> handler) mutable {
+        if (!handler) {
+            on_failure();
+            return;
+        }
+        handler->launch(url, [on_failure = move(on_failure)](bool launched) {
+            if (!launched)
+                on_failure();
+        });
+    });
 }
 
 void Application::read_clipboard_text(ClipboardType type, Function<void(Utf16String)> on_read) const

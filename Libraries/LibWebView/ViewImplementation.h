@@ -719,6 +719,11 @@ public:
     Function<String(Web::HTML::ActivateTab, Web::HTML::WebViewHints, CanonicalTraversable&)> on_new_web_view;
     Function<void()> on_activate_tab;
     Function<void()> on_close;
+
+    // A tab that the website the browser is the app of opened without keeping a way to reach it, as for a link that
+    // opens in a new tab.
+    bool is_unreachable_tab_opened_by_web_app() const { return m_is_unreachable_tab_opened_by_web_app; }
+    void set_is_unreachable_tab_opened_by_web_app() { m_is_unreachable_tab_opened_by_web_app = true; }
     Function<void(URL::URL const&)> on_link_hover;
     Function<void()> on_link_unhover;
     Function<void(Utf16String const&)> on_title_change;
@@ -1204,6 +1209,11 @@ protected:
     size_t m_text_replacement_requests_allowed { 0 };
     void allow_text_replacement_request_for(u32 typed_code_point);
     bool m_external_url_confirmation_pending { false };
+    bool m_is_unreachable_tab_opened_by_web_app { false };
+
+    // Hands a URL the user asked to open in a tab or a window of its own to the default browser, if it leads off the
+    // website the browser is the app of.
+    bool open_in_default_browser_if_leaving_web_app(URL::URL const&);
 
     RefPtr<Core::Timer> m_backing_store_shrink_timer;
 

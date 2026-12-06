@@ -170,10 +170,20 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 
         auto configuration = app->configuration_for_new_window();
 
+        // The app of a website starts at the website every time, and starting it again shows the app that is running.
+        if (Ladybird::Application::is_web_app()) {
+            auto show_app = [&] {
+                if (auto* window = app->active_window_if_any())
+                    window->bring_to_front();
+                else
+                    app->new_window(browser_options.urls, app->configuration_for_new_window());
+            };
+            app->on_new_tab = [show_app](auto const&) { show_app(); };
+            app->on_new_window = [show_app](auto const&, WebView::IsPrivate) { show_app(); };
+            app->new_window(browser_options.urls, configuration);
+        }
         // FIXME: On private launch, defer regular session recovery until the user opens a regular window.
-        auto* restored_window = app->restore_previous_session(configuration);
-
-        if (browser_options.new_window == WebView::NewWindow::Private) {
+        else if (auto* restored_window = app->restore_previous_session(configuration); browser_options.new_window == WebView::NewWindow::Private) {
             app->offer_to_restore_unexpectedly_closed_tabs();
             app->on_new_window(browser_options.urls, WebView::IsPrivate::Yes);
         } else if (restored_window) {

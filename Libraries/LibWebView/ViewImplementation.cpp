@@ -1086,8 +1086,22 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
     dump_session_history("load"sv);
 }
 
+bool ViewImplementation::open_in_default_browser_if_leaving_web_app(URL::URL const& url)
+{
+    if (!Application::the().url_leaves_web_app(url))
+        return false;
+
+    Application::the().open_url_in_default_browser(url, [url] {
+        Application::the().display_error_dialog(MUST(String::formatted("No browser could be found to open {}", url)));
+    });
+    return true;
+}
+
 void ViewImplementation::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab)
 {
+    if (open_in_default_browser_if_leaving_web_app(url))
+        return;
+
     if (auto* view = create_view_for_new_tab_or_window(is_private())) {
         view->load_from_browser_ui(url);
         return;
@@ -1102,6 +1116,8 @@ void ViewImplementation::open_navigation_in_new_tab(Web::HTML::PreparedNavigatio
         handle_external_url_from_user_input(navigation.url);
         return;
     }
+    if (open_in_default_browser_if_leaving_web_app(navigation.url))
+        return;
 
     if (auto* view = create_view_for_new_tab_or_window(is_private())) {
         view->load(move(navigation));
@@ -1117,6 +1133,8 @@ void ViewImplementation::open_navigation_in_new_window(Web::HTML::PreparedNaviga
         handle_external_url_from_user_input(navigation.url);
         return;
     }
+    if (open_in_default_browser_if_leaving_web_app(navigation.url))
+        return;
 
     if (auto* view = create_view_for_new_tab_or_window(is_private)) {
         view->load(move(navigation));
@@ -1128,6 +1146,9 @@ void ViewImplementation::open_navigation_in_new_window(Web::HTML::PreparedNaviga
 
 void ViewImplementation::open_url_in_new_window(URL::URL const& url, IsPrivate is_private)
 {
+    if (open_in_default_browser_if_leaving_web_app(url))
+        return;
+
     if (auto* view = create_view_for_new_tab_or_window(is_private)) {
         view->load_from_browser_ui(url);
         return;

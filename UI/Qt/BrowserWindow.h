@@ -326,6 +326,9 @@ private:
     void initialize_application_actions();
     void initialize_application_menu();
     void initialize_ladybird_menu();
+#if defined(AK_OS_LINUX)
+    void install_current_site_as_app();
+#endif
     void initialize_window_context_menu();
 
     void update_chrome_style();

@@ -100,6 +100,11 @@ struct BrowserOptions {
     int window_height { 600 };
     double device_pixel_ratio { 1.0 };
     NewWindow new_window { NewWindow::No };
+    // The website the browser was started as an app of, which then shows it in a window without tabs or an address
+    // field, and hands links that lead off the site to the default browser.
+    Optional<URL::URL> web_app_url {};
+    // What the desktop knows the app's windows by, which is the name of its desktop file.
+    Optional<ByteString> web_app_id {};
     AllowPopups allow_popups { AllowPopups::No };
     DisableScripting disable_scripting { DisableScripting::No };
     DisableSQLDatabase disable_sql_database { DisableSQLDatabase::No };

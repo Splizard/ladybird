@@ -752,7 +752,14 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     m_browser_options.urls = move(state.urls);
     m_browser_options.raw_urls = move(state.raw_urls);
     m_browser_options.new_window = state.new_window;
+    m_browser_options.web_app_url = move(state.web_app_url);
+    m_browser_options.web_app_id = move(state.web_app_id);
     m_browser_options.devtools_port = state.devtools_port;
+#    if defined(AK_OS_LINUX)
+    // NB: The desktop tells the windows of an app from the browser's, and finds the app's icon, by its desktop file.
+    if (m_browser_options.web_app_id.has_value())
+        QGuiApplication::setDesktopFileName(qstring_from_ak_string(*m_browser_options.web_app_id));
+#    endif
     if (state.devtools_enabled)
         m_devtools_port = state.devtools_port;
     m_gpu_painting_enabled = state.gpu_painting_enabled;
