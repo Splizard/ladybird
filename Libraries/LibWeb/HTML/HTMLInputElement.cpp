@@ -86,6 +86,14 @@ static GC::Ref<DOM::Event> create_event_for_element(HTMLElement& element, Utf16F
         HighResolutionTime::current_high_resolution_time(relevant_global_object(element)));
 }
 
+// https://html.spec.whatwg.org/multipage/input.html#value-sanitization-algorithm
+// NB: libweb_rust invokes the value sanitization algorithm, see Rust/src/html/input_state.rs. It hands back the string
+//     it was given where the algorithm leaves it as it is, so passing a string it can adopt costs no copy.
+static Utf16String sanitize_value(HTMLInputElement const& input, Utf16String value)
+{
+    return Utf16String::adopt_raw(DOM::RustFFI::rust_html_input_value_sanitization_algorithm(&input, move(value).into_raw()));
+}
+
 HTMLInputElement::HTMLInputElement(DOM::RustMadePrefix prefix)
     : HTMLElement(prefix)
 {
@@ -1777,17 +1785,25 @@ void HTMLInputElement::attribute_changed(Utf16FlyString const& name, Optional<Ut
     if (name == HTML::AttributeNames::popovertarget)
         DOM::RustFFI::rust_html_clear_explicitly_set_attr_element(this, DOM::RustFFI::ReflectedElementAttribute::PopoverTarget);
 
+    // OPTIMIZATION: While the fragment parser appends the attributes of an element it made, the steps for the checked
+    //               and value attributes are left to the reset algorithm that it runs right after, which sets the
+    //               checkedness and the value from those attributes once more, see
+    //               run_attribute_change_steps_left_to_reset().
+    if (m_parser_is_appending_attributes && (name == HTML::AttributeNames::checked || name == HTML::AttributeNames::value))
+        return;
+
+    // NB: Set by the branches below for the attributes that can change whether the element satisfies its constraints.
+    bool may_change_validity = false;
+
     if (name == HTML::AttributeNames::checked) {
-        // https://html.spec.whatwg.org/multipage/input.html#the-input-element:concept-input-checked-dirty-2
-        // When the checked content attribute is added, if the control does not have dirty checkedness, the user agent must set the checkedness of the element to true;
-        // when the checked content attribute is removed, if the control does not have dirty checkedness, the user agent must set the checkedness of the element to false.
-        if (!has_text_control_flag(DOM::RustFFI::INPUT_DIRTY_CHECKEDNESS)) {
-            set_checked(value.has_value());
-            // set_checked() sets the dirty checkedness flag. We reset it here sinceit shouldn't be set when updating the attribute value
-            set_text_control_flag(DOM::RustFFI::INPUT_DIRTY_CHECKEDNESS, false);
-        }
+        checked_attribute_changed(value.has_value());
     } else if (name == HTML::AttributeNames::type) {
+        may_change_validity = true;
         auto new_type_attribute_state = parse_type_attribute(value.has_value() ? value->utf16_view() : u""sv);
+        // NB: The type change steps read the value and the checkedness, so the steps that were left to the reset
+        //     algorithm run first for the attributes appended so far, as they would have when those were appended.
+        if (m_parser_is_appending_attributes && new_type_attribute_state != type_state())
+            run_attribute_change_steps_left_to_reset();
         type_attribute_changed(type_state(), new_type_attribute_state);
 
         // https://html.spec.whatwg.org/multipage/input.html#image-button-state-(type=image):the-input-element-4
@@ -1801,24 +1817,8 @@ void HTMLInputElement::attribute_changed(Utf16FlyString const& name, Optional<Ut
         }
 
     } else if (name == HTML::AttributeNames::value) {
-        if (!has_text_control_flag(DOM::RustFFI::TEXT_CONTROL_DIRTY_VALUE)) {
-            auto old_value = move(m_text_control_core.value);
-            set_value_was_last_changed_by_user_edit(false);
-
-            if (value.has_value())
-                m_text_control_core.value = value_sanitization_algorithm(*value);
-            else
-                m_text_control_core.value = {};
-
-            if (m_text_node)
-                m_text_node->set_data(m_text_control_core.value);
-
-            // The relevant value is read from the text node — so, this has to come after the text node is updated.
-            if (m_text_control_core.value != old_value)
-                relevant_value_was_changed();
-
-            update_shadow_tree();
-        }
+        may_change_validity = true;
+        value_attribute_changed(value);
     } else if (name == HTML::AttributeNames::list) {
         suggestions_source_element_did_change();
     } else if (name == HTML::AttributeNames::alpha || name == HTML::AttributeNames::colorspace) {
@@ -1844,17 +1844,20 @@ void HTMLInputElement::attribute_changed(Utf16FlyString const& name, Optional<Ut
         if (type_state() == TypeAttributeState::ImageButton)
             update_image_button_alt_text_shadow_tree();
     } else if (name == HTML::AttributeNames::maxlength) {
+        may_change_validity = true;
         handle_maxlength_attribute();
     } else if (name == HTML::AttributeNames::multiple) {
+        may_change_validity = true;
         if (type_state() == TypeAttributeState::Email && old_value.has_value() != value.has_value()) {
-            m_text_control_core.value = value_sanitization_algorithm(m_text_control_core.value);
+            m_text_control_core.value = sanitize_value(*this, move(m_text_control_core.value));
         }
         update_shadow_tree();
     } else if (name == HTML::AttributeNames::min || name == HTML::AttributeNames::max || name == HTML::AttributeNames::step) {
+        may_change_validity = true;
         if (type_state() == TypeAttributeState::Number && old_value != value)
             set_needs_layout_update(DOM::SetNeedsLayoutReason::DefaultPreferredSizeAttributeChange);
         if (type_state() == TypeAttributeState::Range) {
-            m_text_control_core.value = value_sanitization_algorithm(m_text_control_core.value);
+            m_text_control_core.value = sanitize_value(*this, move(m_text_control_core.value));
             update_shadow_tree();
         }
         if (name == HTML::AttributeNames::step)
@@ -1867,15 +1870,75 @@ void HTMLInputElement::attribute_changed(Utf16FlyString const& name, Optional<Ut
     } else if (name == HTML::AttributeNames::name) {
         update_radio_button_group_registration();
     } else if (name == HTML::AttributeNames::required) {
+        may_change_validity = true;
         if (m_radio_button_group_membership.scope && old_value.has_value() != value.has_value())
             DOM::RustFFI::rust_html_input_radio_button_required_state_changed(this);
+    } else if (name == HTML::AttributeNames::pattern || name == HTML::AttributeNames::minlength) {
+        may_change_validity = true;
     }
 
-    // AD-HOC: A change to any of these attributes can change whether the element satisfies its constraints, and
-    //         therefore which validity pseudo-classes match. Re-setting an attribute to its current value cannot
-    //         change validity, so skip the invalidation in that case.
-    if (old_value != value && first_is_one_of(name, HTML::AttributeNames::type, HTML::AttributeNames::value, HTML::AttributeNames::required, HTML::AttributeNames::pattern, HTML::AttributeNames::min, HTML::AttributeNames::max, HTML::AttributeNames::step, HTML::AttributeNames::maxlength, HTML::AttributeNames::minlength, HTML::AttributeNames::multiple))
+    // AD-HOC: A change to the type, value, required, pattern, min, max, step, maxlength, minlength or multiple
+    //         attribute can change whether the element satisfies its constraints, and therefore which validity
+    //         pseudo-classes match. Re-setting an attribute to its current value cannot change validity, so skip the
+    //         invalidation in that case.
+    // OPTIMIZATION: The branches above already told these attributes apart, which spares comparing the name again.
+    if (may_change_validity && old_value != value)
         CSS::Invalidation::invalidate_style_after_validity_change(*this);
+}
+
+void HTMLInputElement::checked_attribute_changed(bool has_checked_attribute)
+{
+    // https://html.spec.whatwg.org/multipage/input.html#the-input-element:concept-input-checked-dirty-2
+    // When the checked content attribute is added, if the control does not have dirty checkedness, the user agent must set the checkedness of the element to true;
+    // when the checked content attribute is removed, if the control does not have dirty checkedness, the user agent must set the checkedness of the element to false.
+    if (!has_text_control_flag(DOM::RustFFI::INPUT_DIRTY_CHECKEDNESS)) {
+        set_checked(has_checked_attribute);
+        // set_checked() sets the dirty checkedness flag. We reset it here since it shouldn't be set when updating the attribute value
+        set_text_control_flag(DOM::RustFFI::INPUT_DIRTY_CHECKEDNESS, false);
+    }
+}
+
+void HTMLInputElement::value_attribute_changed(Optional<Utf16String> const& value)
+{
+    if (has_text_control_flag(DOM::RustFFI::TEXT_CONTROL_DIRTY_VALUE))
+        return;
+
+    auto old_value = move(m_text_control_core.value);
+    set_value_was_last_changed_by_user_edit(false);
+
+    if (value.has_value())
+        m_text_control_core.value = sanitize_value(*this, *value);
+    else
+        m_text_control_core.value = {};
+
+    if (m_text_node)
+        m_text_node->set_data(m_text_control_core.value);
+
+    // The relevant value is read from the text node, so this has to come after the text node is updated.
+    if (m_text_control_core.value != old_value)
+        relevant_value_was_changed();
+
+    update_shadow_tree();
+}
+
+// NB: The fragment parser appends the attributes of an element that it made, which is new and not connected, so no
+//     script, observer or style can see the element until the parser inserts it. Only the attribute change steps of
+//     the element itself could tell that the steps for the checked and value attributes did not run yet:
+//     - The type change steps read the value and the checkedness, and run the steps left to the reset algorithm first.
+//       When they then set the value attribute to the value, the steps they skip for it would only sanitize that value
+//       once more.
+//     - The steps for the value and checked attributes do not read each other's results.
+//     - The steps for the other attributes only read the value or the checkedness in other states than the Text and
+//       Checkbox states, which are the only ones the fragment parser makes. For example, the multiple attribute does
+//       in the Email state and the min, max and step attributes do in the Range state.
+//     The reset algorithm then sets the value, the checkedness, their dirty flags and the user validity as the steps it
+//     replaces would have, which only ever leave those flags false on a new element.
+void HTMLInputElement::run_attribute_change_steps_left_to_reset()
+{
+    if (auto value = attribute(HTML::AttributeNames::value); value.has_value())
+        value_attribute_changed(value);
+    if (has_attribute(HTML::AttributeNames::checked))
+        checked_attribute_changed(true);
 }
 
 // https://html.spec.whatwg.org/multipage/input.html#input-type-change
@@ -1887,12 +1950,16 @@ void HTMLInputElement::type_attribute_changed(TypeAttributeState old_state, Type
     if (old_state == new_state)
         return;
 
-    auto was_default = SelectorMatching::element_matches_state(*this, CSS::PseudoClass::Default);
-    auto was_read_write = SelectorMatching::element_matches_state(*this, CSS::PseudoClass::ReadWrite);
+    // OPTIMIZATION: An element that cannot record a state change, such as one that is not connected, has no use for
+    //               the states it matched before the change, nor for the ones it matches after it. Only a form owner,
+    //               which restyles its default button as well, takes the :default state the element had.
+    auto can_record_state_changes = CSS::can_record_element_state_change(*this);
+    auto was_default = (can_record_state_changes || form()) && SelectorMatching::element_matches_state(*this, CSS::PseudoClass::Default);
+    auto was_read_write = can_record_state_changes && SelectorMatching::element_matches_state(*this, CSS::PseudoClass::ReadWrite);
     auto was_in_value_mode = has_type_fact(old_state, DOM::RustFFI::INPUT_FACT_VALUE_MODE_VALUE);
     auto is_in_value_mode = has_type_fact(new_state, DOM::RustFFI::INPUT_FACT_VALUE_MODE_VALUE);
 
-    if (has_type_fact(old_state, DOM::RustFFI::INPUT_FACT_CHECKED_APPLIES) != has_type_fact(new_state, DOM::RustFFI::INPUT_FACT_CHECKED_APPLIES)) {
+    if (can_record_state_changes && has_type_fact(old_state, DOM::RustFFI::INPUT_FACT_CHECKED_APPLIES) != has_type_fact(new_state, DOM::RustFFI::INPUT_FACT_CHECKED_APPLIES)) {
         CSS::Invalidation::invalidate_style_after_checked_state_change(*this);
     }
 
@@ -1936,11 +2003,15 @@ void HTMLInputElement::type_attribute_changed(TypeAttributeState old_state, Type
     if (auto* form = this->form(); form && (is_submit_button(old_state) || is_submit_button(new_state))) {
         submit_button_state_changed();
         form_default_button_state_maybe_changed(*form, *this, was_default);
-    } else {
+    } else if (can_record_state_changes) {
         CSS::Invalidation::invalidate_style_after_default_state_change(*this, was_default);
     }
-    CSS::Invalidation::invalidate_style_after_read_write_state_change(*this, was_read_write);
-    CSS::Invalidation::invalidate_style_after_focused_element_keyboard_input_change(document());
+    if (can_record_state_changes)
+        CSS::Invalidation::invalidate_style_after_read_write_state_change(*this, was_read_write);
+    // NB: Only the element and the elements in its shadow tree can stop or start supporting keyboard input here, and
+    //     none of them can record a state change while the element is not connected.
+    if (is_connected())
+        CSS::Invalidation::invalidate_style_after_focused_element_keyboard_input_change(document());
     clear_element_reference_pseudo_elements();
     auto should_materialize_shadow_tree = shadow_root() || has_style();
     set_shadow_root(nullptr);
@@ -1955,7 +2026,7 @@ void HTMLInputElement::type_attribute_changed(TypeAttributeState old_state, Type
     DOM::RustFFI::rust_html_input_signal_a_type_change(this);
 
     // 6. Invoke the value sanitization algorithm, if one is defined for the type attribute's new state.
-    m_text_control_core.value = value_sanitization_algorithm(m_text_control_core.value);
+    m_text_control_core.value = sanitize_value(*this, move(m_text_control_core.value));
 
     // 7. Let previouslySelectable be true if setRangeText() previously applied to the element, and false otherwise.
     auto previously_selectable = has_type_fact(old_state, DOM::RustFFI::INPUT_FACT_SELECTION_APPLIES);
@@ -2062,8 +2133,10 @@ WebIDL::ExceptionOr<void> HTMLInputElement::handle_src_attribute(Utf16View value
 
 HTMLInputElement::TypeAttributeState HTMLInputElement::parse_type_attribute(Utf16View type)
 {
-#define __ENUMERATE_HTML_INPUT_TYPE_ATTRIBUTE(keyword, state) \
-    if (type.equals_ignoring_ascii_case(keyword##sv))         \
+    // OPTIMIZATION: Only a keyword of the same length can match, which rules out most keywords without a comparison.
+    auto length = type.length_in_code_units();
+#define __ENUMERATE_HTML_INPUT_TYPE_ATTRIBUTE(keyword, state)                           \
+    if (length == keyword##sv.length() && type.equals_ignoring_ascii_case(keyword##sv)) \
         return HTMLInputElement::TypeAttributeState::state;
     ENUMERATE_HTML_INPUT_TYPE_ATTRIBUTES
 #undef __ENUMERATE_HTML_INPUT_TYPE_ATTRIBUTE
@@ -2285,8 +2358,7 @@ Optional<double> HTMLInputElement::allowed_value_step() const
 // https://html.spec.whatwg.org/multipage/input.html#value-sanitization-algorithm
 Utf16String HTMLInputElement::value_sanitization_algorithm(Utf16View value) const
 {
-    // NB: libweb_rust invokes the value sanitization algorithm, see Rust/src/html/input_state.rs.
-    return Utf16String::adopt_raw(DOM::RustFFI::rust_html_input_value_sanitization_algorithm(this, Utf16String::from_utf16(value).into_raw()));
+    return sanitize_value(*this, Utf16String::from_utf16(value));
 }
 
 void HTMLInputElement::update_radio_button_group_registration()

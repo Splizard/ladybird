@@ -44,6 +44,7 @@
 #include <LibWeb/HTML/EventNames.h>
 #include <LibWeb/HTML/HTMLFormElement.h>
 #include <LibWeb/HTML/HTMLHtmlElement.h>
+#include <LibWeb/HTML/HTMLInputElement.h>
 #include <LibWeb/HTML/HTMLLinkElement.h>
 #include <LibWeb/HTML/HTMLMetaElement.h>
 #include <LibWeb/HTML/HTMLOptionElement.h>
@@ -123,8 +124,15 @@ template<typename CodeUnit>
 static Utf16String utf16_string_from_ascii_code_units(ReadonlySpan<CodeUnit> code_units)
 {
     return Utf16String::create_uninitialized_ascii(code_units.size(), [&](Bytes buffer) {
-        for (size_t i = 0; i < code_units.size(); ++i)
-            buffer[i] = static_cast<u8>(code_units[i]);
+        // OPTIMIZATION: One byte code units are copied as they are, and the others without a bounds check for each one.
+        if constexpr (sizeof(CodeUnit) == 1) {
+            buffer.overwrite(0, code_units.data(), code_units.size());
+        } else {
+            auto const* source = code_units.data();
+            auto* destination = buffer.data();
+            for (size_t i = 0; i < code_units.size(); ++i)
+                destination[i] = static_cast<u8>(source[i]);
+        }
     });
 }
 
@@ -146,28 +154,52 @@ static Utf16String utf16_string_from_span(ReadonlySpan<char16_t> utf16, IsKnownT
 
 static constexpr size_t newline_then_spaces_table_size = 64;
 
-static Utf16String const& newline_then_spaces_string(size_t length)
+using NewlineThenSpacesStrings = Array<Optional<Utf16String>, newline_then_spaces_table_size>;
+
+// A newline followed by spaces, the longest run whose string is shared.
+static constexpr auto newline_then_spaces_bytes = [] {
+    Array<u8, newline_then_spaces_table_size - 1> bytes {};
+    bytes[0] = '\n';
+    for (size_t i = 1; i < bytes.size(); ++i)
+        bytes[i] = ' ';
+    return bytes;
+}();
+
+template<typename CharT>
+static bool is_newline_then_spaces(ReadonlySpan<CharT> text)
+{
+    if (text.size() <= 1 || text.size() >= newline_then_spaces_table_size)
+        return false;
+    // OPTIMIZATION: Text of one byte code units is compared to the run all at once.
+    if constexpr (sizeof(CharT) == 1)
+        return text == newline_then_spaces_bytes.span().trim(text.size());
+    else
+        return text[0] == '\n' && all_of(text.slice(1), [](CharT ch) { return ch == ' '; });
+}
+
+static NewlineThenSpacesStrings& newline_then_spaces_strings()
+{
+    static thread_local NeverDestroyed<NewlineThenSpacesStrings> strings;
+    return *strings;
+}
+
+static Utf16String const& newline_then_spaces_string(NewlineThenSpacesStrings& strings, size_t length)
 {
     VERIFY(length > 1 && length < newline_then_spaces_table_size);
-    static thread_local NeverDestroyed<Array<Optional<Utf16String>, newline_then_spaces_table_size>> newline_then_spaces_strings;
-    auto& string = (*newline_then_spaces_strings)[length];
-    if (!string.has_value()) {
-        Array<char, newline_then_spaces_table_size> characters;
-        characters[0] = '\n';
-        characters.span().slice(1, length - 1).fill(' ');
-        string = Utf16String::from_utf8_without_validation({ characters.data(), length });
-    }
+    auto& string = strings[length];
+    if (!string.has_value())
+        string = Utf16String::from_ascii_without_validation(newline_then_spaces_bytes.span().trim(length));
     return *string;
 }
 
 // OPTIMIZATION: Markup indents tags with a newline followed by spaces, so many Text nodes hold such a run. Like Blink,
 //               share one string for each length of these runs instead of allocating one for every Text node.
+// NB: A caller that makes many Text nodes passes the strings, which are costly to find as they are thread-local.
 template<typename CharT, typename... IsKnownToBeASCIIOrNothing>
-static Utf16String text_node_data_from_span(ReadonlySpan<CharT> text, IsKnownToBeASCIIOrNothing... is_known_to_be_ascii)
+static Utf16String text_node_data_from_span(NewlineThenSpacesStrings& strings, ReadonlySpan<CharT> text, IsKnownToBeASCIIOrNothing... is_known_to_be_ascii)
 {
-    if (text.size() > 1 && text.size() < newline_then_spaces_table_size && text[0] == '\n'
-        && all_of(text.slice(1), [](CharT ch) { return ch == ' '; }))
-        return newline_then_spaces_string(text.size());
+    if (is_newline_then_spaces(text))
+        return newline_then_spaces_string(strings, text.size());
     return utf16_string_from_span(text, is_known_to_be_ascii...);
 }
 
@@ -1545,6 +1577,43 @@ static void insert_node_for_parser(DOM::Node& parent, DOM::Node& node, DOM::Node
 
 namespace {
 
+// OPTIMIZATION: Markup repeats some attribute values and texts that are too long for a short string, such as a type, a
+//               class or a title that is both the text of a label and the value of an input. The last few such strings
+//               made from Latin-1 input are kept, and one that holds the same code units is shared instead of
+//               allocating another.
+class RecentLongStrings {
+public:
+    template<typename CodeUnit, typename MakeString>
+    Utf16String find_or_make(ReadonlySpan<CodeUnit> code_units, MakeString&& make_string)
+    {
+        if constexpr (sizeof(CodeUnit) == 1) {
+            if (code_units.size() > AK::Detail::MAX_SHORT_STRING_BYTE_COUNT) {
+                // OPTIMIZATION: The length of each string is kept beside it, so that only a string of the same length
+                //               is looked at and compared.
+                for (size_t index = 0; index < m_strings.size(); ++index) {
+                    if (m_lengths[index] != code_units.size())
+                        continue;
+                    auto view = m_strings[index].utf16_view();
+                    if (view.has_latin1_storage() && view.latin1_span() == code_units)
+                        return m_strings[index];
+                }
+                auto string = make_string();
+                m_strings[m_next_index] = string;
+                m_lengths[m_next_index] = code_units.size();
+                m_next_index = (m_next_index + 1) % m_strings.size();
+                return string;
+            }
+        }
+        return make_string();
+    }
+
+private:
+    Array<Utf16String, 8> m_strings;
+    // NB: A slot that holds no string yet has length 0, which no string looked up here has.
+    Array<size_t, 8> m_lengths {};
+    size_t m_next_index { 0 };
+};
+
 // What the scanner of the fragment fast path made of some markup: the operations that build its nodes. The markup
 // has to stay where it is for as long as this is around, since the operations refer to ranges of it.
 class ScannedFragment {
@@ -1578,11 +1647,60 @@ public:
         auto& document = context.document();
         auto registry = look_up_a_custom_element_registry(context);
         GC::RootVector<GC::Ref<DOM::Node>, 32> parents;
+        // OPTIMIZATION: Each parent is an element made here, which takes any child and is not connected, and each node is
+        //               new and has no parent, so the node is linked without checking those. Inserting the top-level
+        //               nodes runs the insertion steps for every node.
         auto append = [&](GC::Ref<DOM::Node> node) {
             if (parents.is_empty())
                 top_level_nodes.append(node);
             else
-                parents.last()->parser_append_child_without_insertion_steps(node);
+                DOM::RustFFI::rust_dom_insert_child(parents.last().ptr(), node.ptr(), nullptr);
+        };
+
+        auto& whitespace_strings = newline_then_spaces_strings();
+        RecentLongStrings recent_long_strings;
+
+        // OPTIMIZATION: Markup repeats a few tag names, so the element interface for each one is found once.
+        struct KnownTag {
+            decltype(RustFfiHtmlFragmentOperation::tag_name) raw_name;
+            Optional<DOM::HTMLElementInterface> interface;
+        };
+        Vector<KnownTag, 8> known_tags;
+        auto create_element = [&](decltype(RustFfiHtmlFragmentOperation::tag_name) raw_name) -> GC::Ref<DOM::Element> {
+            auto index = known_tags.find_first_index_if([&](auto const& known_tag) { return known_tag.raw_name == raw_name; });
+            if (!index.has_value()) {
+                auto local_name = Utf16FlyString::from_raw(raw_name);
+                // NB: The scanner takes no custom element names, which all hold a hyphen. One that it took regardless
+                //     would get its definition looked up.
+                Optional<DOM::HTMLElementInterface> interface;
+                if (!local_name.view().contains('-'))
+                    interface = DOM::html_element_interface_for(local_name);
+                index = known_tags.size();
+                known_tags.append({ raw_name, move(interface) });
+            }
+            auto const& interface = known_tags[*index].interface;
+            if (!interface.has_value())
+                return MUST(DOM::create_element(document, Utf16FlyString::from_raw(raw_name), Namespace::HTML, {}, {}, false, registry));
+            return DOM::create_uncustomized_html_element(document, *interface, registry);
+        };
+        // OPTIMIZATION: Markup repeats a few attribute names too, so the qualified name of each one is found once.
+        struct KnownAttributeName {
+            size_t known_name;
+            u32 name_start;
+            u32 name_length;
+            DOM::QualifiedName qualified_name;
+        };
+        Vector<KnownAttributeName, 8> known_attribute_names;
+        auto qualified_attribute_name = [&](RustFfiHtmlFragmentAttribute const& attribute) -> DOM::QualifiedName {
+            for (auto const& known : known_attribute_names) {
+                if (attribute.known_name != 0 ? known.known_name == attribute.known_name : (known.known_name == 0 && names_are_equal(known.name_start, known.name_length, attribute.name_start, attribute.name_length)))
+                    return known.qualified_name;
+            }
+            DOM::QualifiedName qualified_name { attribute_name(attribute), {}, {} };
+            // NB: Markup with more names than this is rare, and its other names are found for each attribute.
+            if (known_attribute_names.size() < 16)
+                known_attribute_names.append({ attribute.known_name, attribute.name_start, attribute.name_length, qualified_name });
+            return qualified_name;
         };
 
         ReadonlySpan<RustFfiHtmlFragmentOperation> operations { m_scan.operations, m_scan.operation_count };
@@ -1591,16 +1709,23 @@ public:
             switch (operation.kind) {
             case RustFfiHtmlFragmentOperationKind::OpenElement:
             case RustFfiHtmlFragmentOperationKind::AppendVoidElement: {
-                auto element = MUST(DOM::create_element(document, Utf16FlyString::from_raw(operation.tag_name), Namespace::HTML, {}, {}, false, registry));
+                auto element = create_element(operation.tag_name);
                 if (operation.length > 0) {
+                    // OPTIMIZATION: An input element leaves the steps for its checked and value attributes to the reset
+                    //               algorithm, which runs below. The scanner only takes the Text and Checkbox states.
+                    auto* input_element = as_if<HTMLInputElement>(*element);
+                    if (input_element)
+                        input_element->set_parser_is_appending_attributes(HTMLInputElement::ParserIsAppendingAttributes::Yes);
                     element->ensure_attribute_capacity(operation.length);
                     for (auto const& attribute : attributes.slice(operation.start, operation.length)) {
                         auto is_ascii = attribute.value_is_ascii ? IsKnownToBeASCII::Yes : IsKnownToBeASCII::No;
                         auto value = with_code_units(attribute.value_start, attribute.value_length, [&](auto code_units) {
-                            return utf16_string_from_span(code_units, is_ascii);
+                            return recent_long_strings.find_or_make(code_units, [&] { return utf16_string_from_span(code_units, is_ascii); });
                         });
-                        element->append_attribute(DOM::QualifiedName { attribute_name(attribute), {}, {} }, move(value));
+                        element->append_attribute(qualified_attribute_name(attribute), move(value));
                     }
+                    if (input_element)
+                        input_element->set_parser_is_appending_attributes(HTMLInputElement::ParserIsAppendingAttributes::No);
                 }
                 auto& html_element = as<HTMLElement>(*element);
                 if (html_element.is_form_associated_element() && html_element.is_resettable())
@@ -1615,8 +1740,10 @@ public:
                 break;
             case RustFfiHtmlFragmentOperationKind::AppendText: {
                 auto is_ascii = operation.is_ascii ? IsKnownToBeASCII::Yes : IsKnownToBeASCII::No;
-                auto data = with_code_units(operation.start, operation.length, [&](auto code_units) {
-                    return text_node_data_from_span(code_units, is_ascii);
+                auto data = with_code_units(operation.start, operation.length, [&](auto code_units) -> Utf16String {
+                    if (is_newline_then_spaces(code_units))
+                        return newline_then_spaces_string(whitespace_strings, code_units.size());
+                    return recent_long_strings.find_or_make(code_units, [&] { return utf16_string_from_span(code_units, is_ascii); });
                 });
                 append(DOM::Text::create(document, move(data)));
                 break;
@@ -1638,6 +1765,15 @@ private:
         if (m_input.has_latin1_storage())
             return callback(m_input.latin1_span().slice(start, length));
         return callback(m_input.utf16_span().slice(start, length));
+    }
+
+    bool names_are_equal(size_t first_start, size_t first_length, size_t second_start, size_t second_length) const
+    {
+        if (first_length != second_length)
+            return false;
+        if (m_input.has_latin1_storage())
+            return m_input.latin1_span().slice(first_start, first_length) == m_input.latin1_span().slice(second_start, second_length);
+        return m_input.utf16_span().slice(first_start, first_length) == m_input.utf16_span().slice(second_start, second_length);
     }
 
     Utf16FlyString attribute_name(RustFfiHtmlFragmentAttribute const& attribute) const
@@ -2348,7 +2484,7 @@ static void insert_text_for_rust_parser(size_t parent, size_t offset, ReadonlySp
     if (parent_node.is_document())
         return;
 
-    auto data = text_node_data_from_span(text, is_ascii ? IsKnownToBeASCII::Yes : IsKnownToBeASCII::No);
+    auto data = text_node_data_from_span(newline_then_spaces_strings(), text, is_ascii ? IsKnownToBeASCII::Yes : IsKnownToBeASCII::No);
     if (auto* previous_text = as_if<DOM::Text>(insertion_location.previous_child())) {
         HTMLOrSVGScriptElement::ParserChildrenChangeScope script_children_change { parent_node };
         (void)previous_text->append_data(data);

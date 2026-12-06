@@ -123,6 +123,11 @@ impl ClassNamesField {
         // SAFETY: Guaranteed by the caller. The field owns a reference to each class it holds, and the outline buffer, if
         //         there is one, is a vector this field allocated with the capacity it keeps.
         unsafe {
+            // OPTIMIZATION: A field without classes holds no outline buffer and the empty string in place, as
+            //               DOM::ClassNames's destructor takes it to, so there is nothing to clear.
+            if *self.size.get() == 0 {
+                return;
+            }
             let size = core::ptr::replace(self.size.get(), 0) as usize;
             let capacity = core::ptr::replace(self.capacity.get(), 1) as usize;
             let outline_buffer = core::ptr::replace(self.outline_buffer.get(), core::ptr::null());
@@ -209,9 +214,12 @@ impl Drop for TakenClassNames {
     }
 }
 
+/// The empty string, a short string kept in place, which holds no reference to anything.
 #[inline(always)]
 fn empty_fly_string() -> ak::Utf16FlyString {
-    ak::Utf16FlyString::from_utf8("")
+    // OPTIMIZATION: The default string is the empty one, which is made in place, without the call into AK's crate that
+    //               interning it from UTF-8 makes.
+    ak::Utf16FlyString::default()
 }
 
 /// Appends the class `class`, whose reference passes to the call, to the classes `classes`.

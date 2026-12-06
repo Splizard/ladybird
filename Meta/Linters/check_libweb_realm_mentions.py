@@ -66,12 +66,12 @@ ALLOWED_REALM_MENTIONS = {
     ),
     "Fetch": (
         15,
-        44,
+        40,
         "Fetch bodies, headers, requests, responses, response views, and controllers still materialize JS values/streams; "
         "a fetch controller keeps the realm that started its fetch, in which its agent runs the rest of a response's "
         "handover; BodyStreamPullSource creates body streams and materializes their pulls and errors on the consumer side, "
         "each in its stream's realm; Body.textStream() creates its empty stream or streaming decoder in the receiver's "
-        "realm; the Rust XMLHttpRequest extracts bodies and aborts fetch controllers in its relevant realm",
+        "realm; the Rust XMLHttpRequest extracts bodies in its relevant realm",
     ),
     "FileAPI": (2, 5, "Blob glue still creates streams and buffers in selected realms"),
     "HTML": (
@@ -88,7 +88,6 @@ ALLOWED_REALM_MENTIONS = {
         "the C++ glue of the Rust IndexedDB creates the factory in a global's realm and wraps values in a given realm",
     ),
     "Infra": (2, 3, "serializing an Infra value to JSON bytes takes a realm to serialize in"),
-    "Internals": (1, 1, "test-only internals still expose JS-facing helper objects and promises"),
     "PictureInPicture": (2, 2, "the C++ glue of the Rust PictureInPictureEvent creates it in a given realm"),
     "SVG": (2, 3, "the C++ glue of the Rust TimeEvent creates it in a given realm"),
     "ServiceWorker": (1, 1, "the C++ glue of the Rust caches fetches a request in the realm of the cache"),
@@ -112,7 +111,6 @@ ALLOWED_REALM_MENTIONS = {
         "the Worklet, event loop, and media services still wrap C++ values in the caller's realm; "
         "the port passes that realm explicitly across the Rust boundary",
     ),
-    "WebDriver": (2, 7, "WebDriver execute/JSON conversion still materializes JS values for automation"),
     "WebGL": (4, 8, "WebGL contexts are created in the realm of their canvas, and their events in it"),
     "WebLocks": (1, 3, "the C++ glue creates a Rust LockManager and schedules Rust steps in selected realms"),
     "WebRTC": (

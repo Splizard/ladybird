@@ -494,6 +494,10 @@ pub(crate) fn has_observed_inclusive_ancestor(node: NodeRef) -> bool {
     false
 }
 
+/// The DOCUMENT_OBSERVES_* flags of all types of records.
+const DOCUMENT_OBSERVES_ANY: u8 =
+    DOCUMENT_OBSERVES_CHILD_LIST | DOCUMENT_OBSERVES_ATTRIBUTES | DOCUMENT_OBSERVES_CHARACTER_DATA;
+
 /// The DOCUMENT_OBSERVES_* flag of records of `record_type`.
 #[inline(always)]
 fn observes_flag(record_type: MutationRecordType) -> u8 {
@@ -516,7 +520,38 @@ fn record_may_reach_an_observer(target: NodeRef, record_type: MutationRecordType
 ///
 /// `facts` holds the type, name, namespace and oldValue. The caller roots the nodes of `added_nodes` and
 /// `removed_nodes`.
+#[inline(always)]
 pub(crate) fn queue_a_mutation_record(
+    main_thread: &mut MainThread<'_>,
+    target: NodeRef,
+    facts: &MutationRecordFacts,
+    added_nodes: &[NodeRef],
+    removed_nodes: &[NodeRef],
+    previous_sibling: Option<NodeRef>,
+    next_sibling: Option<NodeRef>,
+) {
+    // OPTIMIZATION: Without anyone in the document who hears of every mutation, and without an observer of this type in
+    //               it, nothing hears of the record, which one test of the document's flags tells where the record is
+    //               queued.
+    if target.document_core().flags() & (DOCUMENT_HAS_MUTATION_LISTENER | observes_flag(facts.record_type)) == 0 {
+        return;
+    }
+    queue_a_mutation_record_for_listeners_or_observers(
+        main_thread,
+        target,
+        facts,
+        added_nodes,
+        removed_nodes,
+        previous_sibling,
+        next_sibling,
+    );
+}
+
+/// The steps of queue_a_mutation_record() for a document with someone who hears of every mutation, or with an observer
+/// of the record's type.
+/// https://dom.spec.whatwg.org/#queue-a-mutation-record
+#[inline(never)]
+fn queue_a_mutation_record_for_listeners_or_observers(
     main_thread: &mut MainThread<'_>,
     target: NodeRef,
     facts: &MutationRecordFacts,
@@ -656,8 +691,11 @@ pub(crate) fn queue_a_tree_mutation_record(
 
 /// https://dom.spec.whatwg.org/#add-transient-registered-observers
 pub(crate) fn add_transient_registered_observers(main_thread: &mut MainThread<'_>, node: NodeRef, parent: NodeRef) {
-    // OPTIMIZATION: Only the registered observers of parent's inclusive ancestors add any.
-    if !has_observed_inclusive_ancestor(parent) {
+    // OPTIMIZATION: Only the registered observers of parent's inclusive ancestors add any. Every registered observer
+    //               asks for at least one type of record, which the node document of the node it is registered on has
+    //               noted, see note_observed_types(). So without a noted type, the document has no registered observer,
+    //               which one test of its flags tells without the walk up from parent.
+    if parent.document_core().flags() & DOCUMENT_OBSERVES_ANY == 0 || !has_observed_inclusive_ancestor(parent) {
         return;
     }
 

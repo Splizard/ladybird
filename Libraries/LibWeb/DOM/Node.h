@@ -283,13 +283,6 @@ public:
     void insert_before(GC::Ref<Node> node, GC::Ptr<Node> child, bool suppress_observers = false);
     void parser_insert_before(GC::Ref<Node> node, GC::Ptr<Node> child);
     void parser_append_child(GC::Ref<Node> node) { parser_insert_before(node, nullptr); }
-    // Links a node the parser has just created into a new subtree that is not yet in any tree. The caller must
-    // insert the subtree's root, which runs the insertion steps for every node of the subtree.
-    void parser_append_child_without_insertion_steps(GC::Ref<Node> node)
-    {
-        VERIFY(!is_connected() && &node->document() == &document());
-        append_child_impl(node);
-    }
     void remove(bool suppress_observers = false);
     void remove_all_children(bool suppress_observers = false);
 
@@ -460,8 +453,6 @@ public:
     // Does what a removal does to the layout nodes of this subtree that stay until the parent's layout is rebuilt,
     // while the StyleNodeIDs they are found through are still current.
     void detach_remaining_layout_nodes_for_removal();
-
-    virtual bool is_child_allowed(Node const&) const { return true; }
 
     // The layout tree update marks live in the layout arena, keyed by the node's identity in the style mirror. A node
     // the style mirror has not named holds none.
@@ -696,7 +687,6 @@ private:
     bool schedule_list_item_renumber_for_removal();
     void report_removal_to_style_engine(Node& parent);
     void update_layout_tree_for_removal(Node& parent);
-    void append_child_impl(GC::Ref<Node>);
 
     void begin_move(MoveScope&, Node& old_parent, Node& old_parent_root, Node& new_parent);
     void after_move_link(MoveScope&, Node& old_parent, Node& old_parent_root, Node& new_parent);

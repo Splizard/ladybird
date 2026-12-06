@@ -739,9 +739,15 @@ void Node::detach_remaining_layout_nodes_for_removal()
     if (!arena)
         return;
     // The nodes' boxes, their pseudo-elements' and their top layer placements, are found by the nodes' StyleNodeIDs.
-    Vector<u32> style_nodes;
+    // OPTIMIZATION: Most removed subtrees are small, and the render state takes a copy of their identities, so they are
+    //               gathered on the stack.
+    Vector<u32, 64> style_nodes;
     for_each_shadow_including_inclusive_descendant([&](Node& node) {
-        if (auto style_node = Layout::Node::style_node_of(&node).value())
+        // OPTIMIZATION: An element or a text node holds its StyleNodeID in its core, which its node type tells without
+        //               asking Layout::Node::style_node_of() for it. No other node of a subtree has a box.
+        if (!node.is_element() && !node.is_text())
+            return TraversalDecision::Continue;
+        if (auto style_node = node.style_node_id().value())
             style_nodes.append(style_node);
         return TraversalDecision::Continue;
     });
@@ -1424,14 +1430,32 @@ void Node::inserted()
 {
     // NB: libweb_rust sets the connected flag of a whole subtree before its insertion steps run, see
     //     Rust/src/dom/insert.rs.
-    if (is_connected())
-        document().page().keyboard_scroll_dom_tree_changed(*this);
-    recompute_editable_subtree_flag();
+    // OPTIMIZATION: The DOM's insertions into a connected parent run the insertion steps of the subtree they connect in
+    //               a SubtreeInsertionScope that names its root, and the page hears of the change from the root alone.
+    //               What the page checks for a node below the root, it has checked for the root already:
+    //               - Its scroll target is below the node only if it is below the root.
+    //               - The node is not in the event path it took, which holds only nodes that were connected then, and
+    //                 the shadow-including ancestors of each. The node has left the document since, and so has an
+    //                 ancestor of it that was in the path, which the page heard of as it happened.
+    //               - Its event target follows from the focused area and the body, and the page hears of any change
+    //                 to either from the steps that make it.
+    if (is_connected()) {
+        auto const* subtree_insertion_scope = document().subtree_insertion_scope();
+        if (!subtree_insertion_scope || &subtree_insertion_scope->node() == this)
+            document().page().keyboard_scroll_dom_tree_changed(*this);
+    }
+    // OPTIMIZATION: A node that is not in an editable subtree stays out of one where its parent is not in one either,
+    //               unless it is an HTML element whose contenteditable state can make it editable on its own. So the
+    //               flag only needs computing where one of these says it can change.
+    if (in_editable_subtree() || (parent() && parent()->in_editable_subtree())
+        || (is_html_element() && static_cast<HTML::HTMLElement const&>(*this).content_editable_state() != HTML::ContentEditableState::Inherit))
+        recompute_editable_subtree_flag();
     derive_inside_blocking_wheel_event_handler_state_after_tree_change(*this);
 
     // Text an element clones into its shadow tree from its own insertion steps is not covered by a
     // subtree arrival either, so it waits to arrive from here.
-    if (auto* text = as_if<Text>(*this); text && text->style_node_id() == 0)
+    auto* text = as_if<Text>(*this);
+    if (text && text->style_node_id() == 0)
         CSS::record_text_connected(*text);
 
     if (auto* element = as_if<Element>(*this)) {
@@ -1450,8 +1474,10 @@ void Node::inserted()
     } else if (auto* parent = as_if<Element>(parent_node())) {
         // A text or comment node connects no element, so no tree delta carries it. It still decides
         // whether its parent is empty, and `:empty` is about the parent.
-        auto const* text = as_if<Text>(*this);
-        CSS::record_element_emptiness_changed(*parent, *this, false, text && !text->data().is_empty());
+        // OPTIMIZATION: Only a parent with a style node records it, which a parent that has just connected with this
+        //               node does not have yet.
+        if (parent->style_node_id() != 0)
+            CSS::record_element_emptiness_changed(*parent, *this, false, text && !text->data().is_empty());
 
         // A dir=auto ancestor resolves its direction from the text under it, and this text is now
         // part of that answer.
@@ -1467,8 +1493,9 @@ void Node::inserted()
 
     // A node can also arrive in the shadow tree of a text control that is already focused, which is the one other
     // inherited state a row is built with. Only the nodes of the focused control's own shadow tree hold it.
-    if (auto focused_area = document().focused_area(); is<HTML::FormAssociatedTextControlElement>(focused_area.ptr())) {
-        if (auto* shadow_root = as_if<ShadowRoot>(root()); shadow_root && shadow_root->host() == focused_area.ptr())
+    // OPTIMIZATION: Most nodes are in no shadow tree, which their root tells before the focused area is asked about.
+    if (auto* shadow_root = as_if<ShadowRoot>(root())) {
+        if (auto focused_area = document().focused_area(); focused_area && shadow_root->host() == focused_area.ptr() && is<HTML::FormAssociatedTextControlElement>(*focused_area))
             Layout::publish_is_in_focused_text_control(*this);
     }
 }
@@ -1478,11 +1505,8 @@ void Node::removed_from(IsSubtreeRoot, Node* old_parent, Node&)
     // The text is out of the tree now, so a dir=auto ancestor that was reading it resolves to
     // something else. This has to happen after the removal, unlike the emptiness the removal steps
     // publish, because what a direction resolves to cannot be stated without walking the text.
-    if (is<Text>(*this)) {
-        if (auto* parent = as_if<Element>(old_parent); parent && parent->is_connected())
-            CSS::Invalidation::invalidate_style_after_text_change_under(*parent);
-    }
-    if (is<HTML::HTMLSlotElement>(*this)) {
+    // NB: The removal of a slot invalidates the same, and a Text node is never a slot.
+    if (is<Text>(*this) || is<HTML::HTMLSlotElement>(*this)) {
         if (auto* parent = as_if<Element>(old_parent); parent && parent->is_connected())
             CSS::Invalidation::invalidate_style_after_text_change_under(*parent);
     }
@@ -1593,7 +1617,9 @@ ParentNode* Node::parent_or_shadow_host()
 {
     if (is<ShadowRoot>(*this))
         return static_cast<ShadowRoot&>(*this).host();
-    return as<ParentNode>(parent());
+    // OPTIMIZATION: A node's parent is always a ParentNode, an element, a document or a DocumentFragment, so it is cast
+    //               without reading its class.
+    return static_cast<ParentNode*>(parent());
 }
 
 Element* Node::parent_or_shadow_host_element()
@@ -2183,6 +2209,10 @@ void Node::mark_box(Layout::RustFFI::FfiBoxMarks marks)
 void Node::publish_dom_paint_facts()
 {
     // NB: A node the style mirror has not named has nowhere to publish them, and publishes them as it arrives.
+    // OPTIMIZATION: Every node but the document that has an identity has a style node, which a node that has just
+    //               connected, the common case here, does not have yet.
+    if (!is_document() && style_node_id() == 0)
+        return;
     if (!NodeIdentity::of(*this))
         return;
     auto& document = this->document();
@@ -2209,16 +2239,6 @@ void Node::set_needs_layout_update(SetNeedsLayoutReason reason)
     Layout::RustFFI::FfiBoxMarks marks {};
     marks.layout_update = true;
     mark_box(marks);
-}
-
-void Node::append_child_impl(GC::Ref<Node> node)
-{
-    VERIFY(!node->parent());
-
-    if (!is_child_allowed(*node))
-        return;
-
-    RustFFI::rust_dom_insert_child(this, node.ptr(), nullptr);
 }
 
 void Node::build_accessibility_tree(AccessibilityTreeNode& parent)
@@ -2471,13 +2491,25 @@ public:
     // NB: Only the DOM's insertions into a connected parent call this, see Rust/src/dom/insert.rs.
     static void inserted_into_connected_children(Node* parent, Node* node, bool* any_node_has_post_connection_steps)
     {
+        // NB: libweb_rust can leave the nodes below node with the root they had until the walk of step 7 below gives
+        //     them theirs, see subtree_roots_for_insertion() in Rust/src/dom/insert.rs. The steps before the walk read
+        //     none of their roots, except where the walk up from a focused area that is not connected may pass through
+        //     them, and where recording the arrival flushes a style change event a geometry read deferred, which
+        //     updates the style of the document. The nodes take their root before either.
+        auto& document = parent->document();
+        if (auto focused_area = document.focused_area(); focused_area && !focused_area->is_connected())
+            RustFFI::rust_dom_settle_subtree_roots(node);
+
         // And a subtree holding the focused or hovered node brings `:focus-within` and `:hover` to
         // the chain it lands under.
-        CSS::Invalidation::invalidate_style_after_subtree_place_changed(*node, nullptr);
+        CSS::Invalidation::invalidate_style_after_subtree_connecting(*node);
+
+        if (auto* style_computer = document.style_computer_if_created(); style_computer && style_computer->style_engine().may_have_deferred_geometry_transaction())
+            RustFFI::rust_dom_settle_subtree_roots(node);
 
         CSS::record_subtree_connecting(*node);
 
-        SubtreeInsertionScope subtree_insertion_scope { *parent };
+        SubtreeInsertionScope subtree_insertion_scope { *parent, *node };
 
         // 7. For each shadow-including inclusive descendant inclusiveDescendant of node, in shadow-including tree order:
         RustFFI::rust_dom_run_insertion_steps(node, any_node_has_post_connection_steps);
@@ -2504,7 +2536,9 @@ public:
             // 1. If inclusiveDescendant’s custom element registry’s is scoped is true, then append
             //    inclusiveDescendant’s node document to inclusiveDescendant’s custom element registry’s scoped
             //    document set.
-            if (registry && registry->is_scoped())
+            // OPTIMIZATION: The registry of an element that uses its document's effective global custom element
+            //               registry is a global custom element registry, which is not scoped, so it is not asked.
+            if (registry && !element->has_element_core_flag(RustFFI::ELEMENT_USES_DOCUMENT_GLOBAL_CUSTOM_ELEMENT_REGISTRY) && registry->is_scoped())
                 registry->append_scoped_document(element->document());
 
             // 2. If inclusiveDescendant is custom, then enqueue a custom element callback reaction with
@@ -2697,7 +2731,8 @@ public:
     static void run_removing_steps(Node* node, Node::IsSubtreeRoot is_subtree_root, Node* parent, Node* parent_root, bool was_tracked_by_style_engine, bool is_parent_connected)
     {
         auto* element = as_if<Element>(*node);
-        if (element && was_tracked_by_style_engine)
+        // OPTIMIZATION: An element whose animations were never created has none to cancel.
+        if (element && was_tracked_by_style_engine && element->element_animations_if_created())
             element->cancel_css_animations_and_transitions();
         node->removed_from(is_subtree_root, parent, *parent_root);
         // NB: For the root of the removed subtree, isParentConnected is read after its removing steps.

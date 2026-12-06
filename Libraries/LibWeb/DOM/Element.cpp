@@ -2427,7 +2427,8 @@ void Element::inserted()
         // the first such element to connect is what brings them into the document's user-agent
         // origin. Asking here rather than at style time keeps a page without either from ever
         // building their rules.
-        if (namespace_uri() == Namespace::MathML || namespace_uri() == Namespace::SVG)
+        // OPTIMIZATION: An HTMLElement is always in the HTML namespace, which its class tells without its name.
+        if (!is_html_element() && (namespace_uri() == Namespace::MathML || namespace_uri() == Namespace::SVG))
             document().set_needs_mathml_and_svg_user_agent_style_sheets();
         if (has_auto_directionality())
             document().set_has_element_with_auto_directionality();
@@ -5289,7 +5290,10 @@ Element::TranslationMode Element::translation_mode() const
 
 bool Element::has_auto_directionality() const
 {
-    return dir() == Dir::Auto || (!dir().has_value() && local_name() == HTML::TagNames::bdi);
+    // OPTIMIZATION: The dir attribute state is in the rare data, which is looked up once.
+    if (auto dir = this->dir(); dir.has_value())
+        return dir == Dir::Auto;
+    return local_name() == HTML::TagNames::bdi;
 }
 
 // https://html.spec.whatwg.org/multipage/dom.html#the-directionality
@@ -5897,12 +5901,13 @@ Utf16FlyString const& Element::html_uppercased_qualified_name() const
 
 void Element::play_or_cancel_animations_after_display_property_change()
 {
-    // OPTIMIZATION: We don't care about elements with no CSS animations or transitions.
-    if (!has_css_animations_or_transitions())
+    // OPTIMIZATION: We don't care about animations in disconnected subtrees. This is checked first, as it is a flag of
+    //               the node, while the check below asks the element's animations, which every removed element would.
+    if (!is_connected())
         return;
 
-    // OPTIMIZATION: We don't care about animations in disconnected subtrees.
-    if (!is_connected())
+    // OPTIMIZATION: We don't care about elements with no CSS animations or transitions.
+    if (!has_css_animations_or_transitions())
         return;
 
     // https://drafts.csswg.org/css-animations-2/#owning-element-section

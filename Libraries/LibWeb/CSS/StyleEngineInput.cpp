@@ -1872,10 +1872,11 @@ static void republish_assigned_slots_of(ReadonlySpan<GC::Ref<DOM::Node>> nodes)
         record_slot_assignment_changed(slot);
 }
 
-static void record_element_disconnecting(DOM::Element& element, StyleEngine::PreviousSiblings previous_siblings)
+// `style_engine` is what style_engine_for() answers for the root of the subtree the element departs with, which it
+// answers for every node of that subtree, as they are all connected or all not.
+static void record_element_disconnecting(DOM::Element& element, StyleEngine* style_engine, StyleEngine::PreviousSiblings previous_siblings)
 {
-    auto* style_engine = style_engine_for_identified(element);
-    if (!style_engine)
+    if (!style_engine || element.style_node_id() == no_style_node)
         return;
     auto node = element.style_node_id();
 
@@ -2159,19 +2160,25 @@ void record_subtree_disconnecting(DOM::Node& root)
     // NB: The walk numbers the scope of each shadow tree it enters, which the engine reads from the shadow root as an
     //     element in that tree departs.
     auto root_tree_scope = tree_scope_of(root.root());
-    GC::RootVector<GC::Ref<DOM::ShadowRoot>> shadow_roots;
+    // OPTIMIZATION: Few subtrees hold a shadow root, so the vector that roots them is only made for one that does.
+    Optional<GC::RootVector<GC::Ref<DOM::ShadowRoot>>> shadow_roots;
     Vector<StyleNodeID, 64> departing_texts;
     auto disconnect_element = [&](DOM::Node& node, TreeScopeID) {
         if (auto* element = as_if<DOM::Element>(node)) {
             // Children that waited leave with the element, which takes them in again as a whole wherever it arrives.
             element->set_child_style_arrivals_wait(false);
-            record_element_disconnecting(*element, &node == &root ? StyleEngine::PreviousSiblings::Arrived : StyleEngine::PreviousSiblings::Departed);
+            record_element_disconnecting(*element, style_engine, &node == &root ? StyleEngine::PreviousSiblings::Arrived : StyleEngine::PreviousSiblings::Departed);
+        } else if (auto* text = as_if<DOM::Text>(node)) {
+            // OPTIMIZATION: Text nodes are far more common than shadow roots, so they are asked for first.
+            if (style_engine && text->style_node_id() != no_style_node) {
+                departing_texts.append(text->style_node_id());
+                text->document().style_computer().unregister_style_node(text->style_node_id());
+                text->set_style_node_id(no_style_node);
+            }
         } else if (auto* shadow_root = as_if<DOM::ShadowRoot>(node)) {
-            shadow_roots.append(*shadow_root);
-        } else if (auto* text = as_if<DOM::Text>(node); text && style_engine && text->style_node_id() != no_style_node) {
-            departing_texts.append(text->style_node_id());
-            text->document().style_computer().unregister_style_node(text->style_node_id());
-            text->set_style_node_id(no_style_node);
+            if (!shadow_roots.has_value())
+                shadow_roots.emplace();
+            shadow_roots->append(*shadow_root);
         }
     };
     for_each_shadow_including_inclusive_descendant_with_scope(root, root_tree_scope, disconnect_element);
@@ -2180,8 +2187,10 @@ void record_subtree_disconnecting(DOM::Node& root)
 
     // Only once no element still names a shadow root as its parent can the root give up its own
     // identity.
-    for (auto const& shadow_root : shadow_roots)
-        record_shadow_root_disconnecting(shadow_root);
+    if (shadow_roots.has_value()) {
+        for (auto const& shadow_root : *shadow_roots)
+            record_shadow_root_disconnecting(shadow_root);
+    }
 }
 
 void record_shadow_root_connected(DOM::ShadowRoot& shadow_root)
