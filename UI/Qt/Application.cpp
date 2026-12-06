@@ -98,6 +98,7 @@
 #endif
 
 #if defined(AK_OS_LINUX)
+#    include <UI/Qt/MediaSessionPlatformBackendMPRIS.h>
 #    include <UI/Qt/DefaultBrowserLinux.h>
 #    include <UI/Qt/X11Window.h>
 #endif
@@ -2119,6 +2120,13 @@ OwnPtr<WebView::MediaSessionPlatformBackend> Application::create_media_session_p
 {
 #if defined(AK_OS_MACOS)
     auto backend = make<WebView::MediaSessionPlatformBackendMacOS>();
+    backend->on_action = [](Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) {
+        if (auto* hub = HubConnection::the_if_connected())
+            hub->async_media_session_action(action, seek_offset, seek_time, fast_seek);
+    };
+    return backend;
+#elif defined(AK_OS_LINUX)
+    auto backend = make<MediaSessionPlatformBackendMPRIS>();
     backend->on_action = [](Web::Bindings::MediaSessionAction action, Optional<double> seek_offset, Optional<double> seek_time, Optional<bool> fast_seek) {
         if (auto* hub = HubConnection::the_if_connected())
             hub->async_media_session_action(action, seek_offset, seek_time, fast_seek);
