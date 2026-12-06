@@ -88,6 +88,9 @@ public:
     static ErrorOr<ByteString> hub_executable_path();
     static WebView::BrowserOptions const& browser_options() { return s_the->m_browser_options; }
 
+    // Whether the browser was started as the app of a website, whose windows have no tabs or address field.
+    static bool is_web_app() { return browser_options().web_app_url.has_value(); }
+
     Optional<u16> devtools_port() const { return m_devtools_port; }
     URL::URL new_bug_report_url() const;
     bool shows_cpu_painting_bar() const { return !m_gpu_painting_enabled && !m_cpu_painting_bar_dismissed; }

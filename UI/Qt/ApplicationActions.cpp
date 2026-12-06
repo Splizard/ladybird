@@ -397,6 +397,12 @@ void Application::create_application_actions(PageOptions const& options)
     m_reopen_recently_closed_tab_action = make_action("&Reopen Closed Tab"sv, [this]() { reopen_recently_closed_tab(active_window_if_any()); });
     update_reopen_recently_closed_actions();
 
+    // NB: The app of a website has nowhere to show a tab, and no address field to go anywhere from an empty window.
+    if (is_web_app()) {
+        for (auto* action : { m_new_tab_action, m_new_window_action, m_new_private_window_action })
+            action->setEnabled(false);
+    }
+
     m_close_current_tab_action = make_action("&Close Current Tab"sv, [this]() {
         if (auto* window = active_extension_window()) {
             window->close();
@@ -820,7 +826,7 @@ void Application::update_reopen_recently_closed_actions() const
 
     auto* active_window = active_window_if_any();
     auto& session = active_window ? active_window->session() : Application::session_store(WebView::IsPrivate::No);
-    m_reopen_recently_closed_tab_action->setEnabled(session.has_closed_units());
+    m_reopen_recently_closed_tab_action->setEnabled(!is_web_app() && session.has_closed_units());
 }
 
 void Application::update_review_crash_reports_action()

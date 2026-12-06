@@ -33,6 +33,8 @@ struct WEBVIEW_API BrowserArguments {
     Optional<StringView> profile_name;
     Optional<StringView> profile_path;
     bool temporary_profile { false };
+    Optional<StringView> web_app_url;
+    Optional<StringView> web_app_id;
     bool allow_popups { false };
     bool disable_scripting { false };
     bool disable_sql_database { false };
