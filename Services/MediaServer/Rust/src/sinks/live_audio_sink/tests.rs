@@ -104,6 +104,29 @@ fn live_audio_sink_writes_only_whole_frames() {
     assert_eq!(first_channel_at(&buffer, 479), 48_479.0);
 }
 
+// Live audio arrives only so far ahead of its time. An output that plays what it is given later than that, such as one
+// through Bluetooth, is given the audio that is due as far ahead as can be, rather than finding all of it late.
+#[test]
+fn live_audio_sink_plays_audio_through_an_output_with_a_long_latency() {
+    let event_loop = ManuallyPumpedEventLoop::create();
+    let mut fixture = LiveSinkFixture::new(
+        &event_loop,
+        milliseconds(1000),
+        &ScriptedAudioProducer::create(&[(52_800, 1_600)], PipelineStatus::Pending),
+    );
+
+    // The clock is at 1s, and the output plays this buffer 300ms from now. The audio is at 1.1s, the furthest ahead
+    // that audio is taken.
+    let now = MonotonicTime::now();
+    fixture
+        .clock
+        .writer
+        .publish_monotonic_anchor(now, milliseconds(1000), 1.0, MediaTimeProgression::Advancing);
+    let output = fixture.outputs.stream().render_heard_at(480, now + milliseconds(300));
+    assert!(first_channel_at(&output, 0) >= 52_800.0);
+    assert!(first_channel_at(&output, 0) < 54_400.0);
+}
+
 // The output and the clock run at slightly different rates. A small drift is made up a frame at a time, and a large
 // one at once.
 #[test]
@@ -162,16 +185,17 @@ fn live_audio_sink_reports_its_end_only_once_its_last_audio_is_heard() {
     );
     let stream = fixture.outputs.stream();
 
-    // The clock reaches the audio ten seconds from now, when the output says it will play it, so the sink can't have
-    // seen the clock pass it before the test holds the clock.
-    let heard_at = MonotonicTime::now() + Duration::from_seconds(10);
+    // The clock is at the audio as the output plays it, and advances so slowly that the sink can't have seen it pass the
+    // audio before the test holds the clock. The buffer is longer than the audio, so all of it is written even though
+    // the clock has moved on a little by the time the sink reads it.
+    let heard_at = MonotonicTime::now();
     fixture
         .clock
         .writer
-        .publish_monotonic_anchor(heard_at, milliseconds(11_000), 1.0, MediaTimeProgression::Advancing);
+        .publish_monotonic_anchor(heard_at, milliseconds(11_000), 0.0001, MediaTimeProgression::Advancing);
     assert_eq!(
-        stream.render_heard_at(480, heard_at).len(),
-        480 * FakeDeviceStream::CHANNEL_COUNT
+        stream.render_heard_at(960, heard_at).len(),
+        960 * FakeDeviceStream::CHANNEL_COUNT
     );
 
     // The clock is held where the audio is still being heard, so no amount of waiting ends playback. Each buffer the

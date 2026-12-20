@@ -144,7 +144,7 @@ pub struct LiveDemuxer {
     scan_state_change_handler: Mutex<Option<Arc<ScanStateChangeHandler>>>,
 }
 
-const _: () = assert!(LiveDemuxer::PLAYBACK_DELAY.to_nanoseconds() > LiveAudioSink::OUTPUT_LATENCY.to_nanoseconds());
+const _: () = assert!(LiveDemuxer::PLAYBACK_DELAY.to_nanoseconds() > LiveAudioSink::MAXIMUM_OUTPUT_LOOKAHEAD.to_nanoseconds());
 
 impl LiveDemuxer {
     // How long after it was captured media plays. The audio output asks for it some of this time ahead, and the rest is

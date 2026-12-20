@@ -233,8 +233,10 @@ impl OutputThreadData {
 
             let sample_rate = data.sample_specification.sample_rate();
             let channel_count = usize::from(data.sample_specification.channel_count());
-            // The clock advances in real time, so it is wherever it will be when this buffer is heard.
-            let due_frame = (time_state.time + (buffer_starts_playing_at - now)).to_time_units(1, sample_rate);
+            // The clock advances in real time, so it is wherever it will be when this buffer is heard, or as far ahead
+            // as live audio can be taken.
+            let lookahead = (buffer_starts_playing_at - now).min(LiveAudioSink::MAXIMUM_OUTPUT_LOOKAHEAD);
+            let due_frame = (time_state.time + lookahead).to_time_units(1, sample_rate);
             let drift = data.next_frame_to_play.unwrap_or(due_frame).saturating_sub(due_frame);
             if data.next_frame_to_play.is_none()
                 || drift.saturating_abs() > MAXIMUM_NUDGED_DRIFT.to_time_units(1, sample_rate)
@@ -315,10 +317,16 @@ pub struct LiveAudioSink {
     main_thread_data: Mutex<MainThreadData>,
 }
 
+const _: () = assert!(LiveAudioSink::MAXIMUM_OUTPUT_LOOKAHEAD.to_nanoseconds() >= LiveAudioSink::OUTPUT_LATENCY.to_nanoseconds());
+
 impl LiveAudioSink {
     // How far ahead of being heard the output asks for its audio. This is lower than other playback's, so that more of
     // a live playback's delay is left for media that arrives late.
     pub const OUTPUT_LATENCY: Duration = Duration::from_milliseconds(50);
+    // How far ahead of being heard audio is taken at most. Live audio arrives only so far ahead of its time, so an output
+    // that takes longer to play what it is given, such as one through Bluetooth, is given its audio this far ahead and
+    // plays it late, rather than finding all of it past its time.
+    pub const MAXIMUM_OUTPUT_LOOKAHEAD: Duration = Duration::from_milliseconds(100);
 
     pub fn try_create(
         main_thread_event_loop: EventLoopHandle,
