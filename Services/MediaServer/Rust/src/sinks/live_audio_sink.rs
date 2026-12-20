@@ -203,7 +203,16 @@ impl OutputThreadData {
                 continue;
             }
             if status == PipelineStatus::HaveData {
-                data.blocks.swap_in_back(&mut block);
+                // Audio that ends before what the output plays next is let go of at once, rather than taking a place
+                // in the queue until the output skips it. A live input that falls silent and then resumes gives the
+                // silence between as well, which can be seconds of blocks that are all late, and the audio after it
+                // would wait for the output to skip each of them a queue at a time.
+                let is_late = data.next_frame_to_play.is_some_and(|next_frame| {
+                    *block.sample_specification() == data.sample_specification && block.end_frame_index() <= next_frame
+                });
+                if !is_late {
+                    data.blocks.swap_in_back(&mut block);
+                }
                 data.waiting_for_upstream_data = false;
             } else if status == PipelineStatus::Suspended {
                 // The input dropped what it was decoding, and only a seek gets it going again.

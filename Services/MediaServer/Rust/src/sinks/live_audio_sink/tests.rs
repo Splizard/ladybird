@@ -127,6 +127,32 @@ fn live_audio_sink_plays_audio_through_an_output_with_a_long_latency() {
     assert!(first_channel_at(&output, 0) < 54_400.0);
 }
 
+// A live input that falls silent and then resumes gives the silence between as well. That can be far more late audio
+// than the sink's queue holds, and the audio after it is played as soon as it is due rather than after all of it has
+// been skipped.
+#[test]
+fn live_audio_sink_lets_go_of_late_audio_without_waiting_for_the_output() {
+    let event_loop = ManuallyPumpedEventLoop::create();
+    let producer = ScriptedAudioProducer::create(&[(48_000, 480)], PipelineStatus::Pending);
+    let fixture = LiveSinkFixture::new(&event_loop, milliseconds(1000), &producer);
+
+    // The output plays each buffer when the clock is at where the test put it.
+    let output = fixture.outputs.stream().render_heard_at(480, fixture.clock.anchor);
+    assert_eq!(first_channel_at(&output, 0), 48_000.0);
+
+    // Two seconds of silence that is all before the clock, and then the audio that is due next.
+    let mut blocks: Vec<(i64, usize)> = (0..48).map(|i| (48_480 - (48 - i) * 2_000, 2_000)).collect();
+    blocks.push((48_480, 1_600));
+    producer.append(&blocks);
+    assert!(event_loop.pump_until(|| producer.all_blocks_taken(), TEST_TIME_LIMIT));
+
+    let output = fixture
+        .outputs
+        .stream()
+        .render_heard_at(480, fixture.clock.anchor + milliseconds(10));
+    assert_eq!(first_channel_at(&output, 0), 48_480.0);
+}
+
 // The output and the clock run at slightly different rates. A small drift is made up a frame at a time, and a large
 // one at once.
 #[test]

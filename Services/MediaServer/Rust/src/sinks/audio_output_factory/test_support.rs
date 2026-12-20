@@ -477,6 +477,19 @@ impl ScriptedAudioProducer {
         })
     }
 
+    // Gives more blocks after those it was given, as a live input does when audio arrives.
+    pub fn append(&self, blocks: &[(i64, usize)]) {
+        self.mutex
+            .lock()
+            .unwrap()
+            .blocks
+            .extend(blocks.iter().map(|&(first_frame, frame_count)| ScriptedBlock {
+                first_frame,
+                frame_count,
+            }));
+        self.wake_handler.dispatch();
+    }
+
     pub fn all_blocks_taken(&self) -> bool {
         let state = self.mutex.lock().unwrap();
         state.next_block >= state.blocks.len()
