@@ -39,6 +39,15 @@ Video decoded through VA-API played with sound and no picture with Mesa's RADV d
 Vulkan now works there, which takes a patch to Skia, in `Meta/CMake/vcpkg/overlay-ports/skia`. RADV offers no linear
 filtering for these frames, so they are scaled without it; `--disable-features=vaapi_video` decodes on the CPU instead.
 
+## Voice and video calls
+
+Calls on sites such as Discord dropped the audio of the people in them:
+
+- Through a Bluetooth headset, or any output that takes longer than about 100ms to play what it is given, a call went
+  silent after its first moments. Live audio is now played late through such an output, rather than not at all.
+- The start of what someone said after a pause was cut off, for longer the longer the pause.
+- When a sender's clock fell behind, or the page was busy, received audio could go silent for minutes at a time.
+
 ## License
 
 Ladybird is licensed under a 2-clause BSD license.
