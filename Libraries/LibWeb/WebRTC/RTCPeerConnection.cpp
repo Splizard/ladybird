@@ -2103,9 +2103,17 @@ MonotonicTime RTCPeerConnection::ReceivedMediaTiming::capture_time_of(u32 rtp_ti
     // sender's clock, rather than a slow network.
     static constexpr auto maximum_lateness = AK::Duration::from_milliseconds(500);
 
+    // Received media plays a fixed delay after it was captured, and a frame that arrives late eats into that delay. Late
+    // by much more than this, it plays too late to be heard, as live media is skipped once its time has passed. So frames
+    // that have all been late by more than this, for as long as the window, are taken to have been sent late by a sender
+    // whose clock has fallen behind, or to come through a pipeline that has slowed, and are timed from when they arrive.
+    static constexpr auto maximum_steady_lateness = AK::Duration::from_milliseconds(40);
+    static constexpr auto lateness_window = AK::Duration::from_milliseconds(200);
+
     if (!m_last_rtp_timestamp.has_value()) {
         m_last_rtp_timestamp = rtp_timestamp;
         m_anchor_time = arrived_at;
+        m_lateness_window_start = arrived_at;
         return arrived_at;
     }
     // Frames are close together, so the difference to the last one is small unless the timestamp wrapped around.
@@ -2118,7 +2126,23 @@ MonotonicTime RTCPeerConnection::ReceivedMediaTiming::capture_time_of(u32 rtp_ti
     if (capture_time > arrived_at || arrived_at - capture_time > maximum_lateness) {
         m_anchor_rtp_ticks = m_elapsed_rtp_ticks;
         m_anchor_time = arrived_at;
+        m_lateness_window_start = arrived_at;
+        m_least_lateness_in_window.clear();
         return arrived_at;
+    }
+
+    // Frames that are late now and then, such as the ones that queued up behind a stall, leave the timing as it is.
+    auto lateness = arrived_at - capture_time;
+    if (!m_least_lateness_in_window.has_value() || lateness < m_least_lateness_in_window.value())
+        m_least_lateness_in_window = lateness;
+    if (arrived_at - m_lateness_window_start >= lateness_window) {
+        auto least_lateness = m_least_lateness_in_window.value();
+        m_lateness_window_start = arrived_at;
+        m_least_lateness_in_window.clear();
+        if (least_lateness > maximum_steady_lateness) {
+            m_anchor_time = m_anchor_time + least_lateness;
+            return capture_time + least_lateness;
+        }
     }
     return capture_time;
 }

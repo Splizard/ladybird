@@ -234,6 +234,9 @@ private:
         i64 m_elapsed_rtp_ticks { 0 };
         i64 m_anchor_rtp_ticks { 0 };
         MonotonicTime m_anchor_time;
+        // The least lateness of the frames that arrived since the window started, which every one of them was late by.
+        MonotonicTime m_lateness_window_start;
+        Optional<AK::Duration> m_least_lateness_in_window;
     };
 
     // Decoded audio goes to the receiver's track, and from there to whatever consumes it: media elements,
