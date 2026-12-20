@@ -25,6 +25,18 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+// NB: glibc defines this in <unistd.h>, and musl does not.
+#ifndef TEMP_FAILURE_RETRY
+#    define TEMP_FAILURE_RETRY(expression)                       \
+        (__extension__({                                         \
+            __typeof__(expression) temp_failure_retry_result;    \
+            do                                                   \
+                temp_failure_retry_result = (expression);        \
+            while (temp_failure_retry_result == -1 && errno == EINTR); \
+            temp_failure_retry_result;                           \
+        }))
+#endif
+
 namespace Core {
 
 static constexpr auto zygote_socket_name = "zygote"sv;
@@ -204,6 +216,9 @@ struct ReceivedRequest {
 static ReceivedRequest parse_request(ReadonlyBytes bytes, msghdr& message)
 {
     Vector<int, max_descriptors> descriptors;
+    // NB: musl's CMSG_NXTHDR compares a size_t with a signed length.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-compare"
     for (auto* control_header = CMSG_FIRSTHDR(&message); control_header; control_header = CMSG_NXTHDR(&message, control_header)) {
         if (control_header->cmsg_level != SOL_SOCKET || control_header->cmsg_type != SCM_RIGHTS)
             continue;
@@ -211,6 +226,7 @@ static ReceivedRequest parse_request(ReadonlyBytes bytes, msghdr& message)
         descriptors.resize(count);
         memcpy(descriptors.data(), CMSG_DATA(control_header), sizeof(int) * count);
     }
+#pragma clang diagnostic pop
     VERIFY(!(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)));
     // NB: A zygote that has a standard stream closed gets a descriptor there, which a redirection would then overwrite.
     for (auto& descriptor : descriptors) {
