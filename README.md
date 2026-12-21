@@ -52,7 +52,12 @@ Calls on sites such as Discord dropped the audio of the people in them:
 
 Pages can share a screen or window with `navigator.mediaDevices.getDisplayMedia()`, which Discord's Share Your Screen
 uses. On Linux the desktop's screen cast portal asks which screen or window to share, and the CameraServer streams it
-from PipeWire. Only the picture is shared: the sound of a screen or window isn't captured yet.
+from PipeWire.
+
+A page that asks for the screen's audio too, as Discord does, gets what every other program plays: each program's
+playback is recorded on its own and mixed, and Ladybird's own is left out, so the people in a call don't hear themselves
+back. Only programs that play through PulseAudio or PipeWire are heard, and all of them are, not only the one whose
+window is shared. Other Ladybird tabs aren't heard either.
 
 The CameraServer's sandbox also lets it load the system's PipeWire modules and plugins, and run on musl, so cameras work
 in builds against the system's PipeWire.
