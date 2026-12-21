@@ -132,6 +132,12 @@ pub(crate) struct MediaStreamConstraints {
     pub(crate) video: BooleanOrMediaTrackConstraints,
 }
 
+pub(crate) struct DisplayMediaStreamOptions {
+    #[expect(dead_code, reason = "the audio of a screen or window is not captured yet")]
+    pub(crate) audio: BooleanOrMediaTrackConstraints,
+    pub(crate) video: BooleanOrMediaTrackConstraints,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct MediaTrackCapabilities {
     pub(crate) aspect_ratio: Option<DoubleRange>,

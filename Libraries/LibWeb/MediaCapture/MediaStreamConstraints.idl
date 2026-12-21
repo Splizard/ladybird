@@ -76,6 +76,13 @@ dictionary MediaStreamConstraints {
     (boolean or MediaTrackConstraints) audio = false;
 };
 
+// https://w3c.github.io/mediacapture-screen-share/#dom-displaymediastreamoptions
+// FIXME: controller, selfBrowserSurface, systemAudio, windowAudio, surfaceSwitching, monitorTypeSurfaces.
+dictionary DisplayMediaStreamOptions {
+    (boolean or MediaTrackConstraints) video = true;
+    (boolean or MediaTrackConstraints) audio = false;
+};
+
 // https://w3c.github.io/mediacapture-main/#dom-mediatracksupportedconstraints
 dictionary MediaTrackSupportedConstraints {
     boolean width = true;

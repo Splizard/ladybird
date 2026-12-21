@@ -495,6 +495,11 @@ public:
     void request_permission(HTML::CrossProcessId requesting_document_id, Utf16String const& name, bool names_device, PermissionPromptCallback);
     void permission_request_completed(u64 request_id, Web::Permissions::EffectiveState);
 
+    // The user chooses a screen or window to share; the callback gets the device ID to open it by, or an empty one.
+    using DisplayCaptureCallback = GC::Ref<GC::Function<void(ByteString const&)>>;
+    void request_display_capture(DisplayCaptureCallback);
+    void display_capture_request_completed(u64 request_id, ByteString const& device_id);
+
     // The list of notifications (https://notifications.spec.whatwg.org/#list-of-notifications) this page has asked
     // the UI process to show, by the id that names each one across the bridge.
     u64 allocate_notification_id() { return m_next_notification_id++; }
@@ -852,6 +857,8 @@ private:
 
     HashMap<u64, PermissionPromptCallback> m_pending_permission_requests;
     u64 m_next_permission_request_id { 0 };
+    HashMap<u64, DisplayCaptureCallback> m_pending_display_capture_requests;
+    u64 m_next_display_capture_request_id { 0 };
 
     HashMap<u64, GC::Ref<NotificationsAPI::Notification>> m_notifications_list;
     u64 m_next_notification_id { 0 };
@@ -1173,6 +1180,8 @@ public:
     virtual void page_did_stop_geolocation_position_watch([[maybe_unused]] u64 request_id) { }
     virtual void page_did_request_permission([[maybe_unused]] u64 request_id, [[maybe_unused]] HTML::CrossProcessId requesting_document_id, [[maybe_unused]] Utf16String const& name, [[maybe_unused]] bool names_device) { }
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_request_permission_snapshot([[maybe_unused]] URL::Origin const& top_level_origin) { return {}; }
+    // Answered with Page::display_capture_request_completed().
+    virtual bool page_did_request_display_capture([[maybe_unused]] u64 request_id) { return false; }
     virtual Optional<Web::Permissions::PermissionSnapshot> page_did_set_permission_for_testing([[maybe_unused]] HTML::CrossProcessId document_id, [[maybe_unused]] String const& name, [[maybe_unused]] String const& state) { return {}; }
     // Has the browser carry out the request of a test, named by the action, with the arguments, and gives its answer:
     // "true" or "false" for a yes or no, and "{}" for a request that needs the test connection while there is none.

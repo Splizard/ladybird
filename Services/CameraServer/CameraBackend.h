@@ -31,6 +31,8 @@ enum class PixelFormat : u8 {
     // Luma, blue chroma, luma, red chroma, for every two pixels.
     YUY2,
     BGRA,
+    // Red, green, blue and alpha (or padding), a byte each, as screens are cast in.
+    RGBA,
 };
 
 // A picture as a camera gave it, in one run of memory that is the camera's again once the callback returns.
@@ -76,6 +78,10 @@ public:
 
     // Opens the camera with the dom_device_id, or the default one if that is empty, as close to the request as it does.
     virtual ErrorOr<NonnullOwnPtr<CameraStream>> open(ByteString const& device_id, Camera::StreamRequest, NonnullRefPtr<CameraStreamListener>) = 0;
+
+    // Opens the cast of a screen or window that the desktop's screen cast portal gave the Browser: the node with this ID
+    // on the PipeWire connection of the file descriptor, which the stream takes.
+    virtual ErrorOr<NonnullOwnPtr<CameraStream>> open_screen_cast(int pipewire_fd, u32 node_id, Camera::StreamRequest, NonnullRefPtr<CameraStreamListener>);
 };
 
 // The cameras of the platform's backend that is built in; a build without one has no cameras.

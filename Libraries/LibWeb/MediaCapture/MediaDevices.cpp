@@ -67,6 +67,7 @@ struct VideoRequestABI {
 extern "C" {
 // Called by Bindings/Rust/src/media_capture/media_devices.rs.
 void web_media_devices_get_user_media(MediaDevices*, bool audio_requested, DeviceIdConstraintABI const* audio_device_id_constraint, VideoRequestABI const* video_request, WebIDL::Promise*);
+void web_media_devices_get_display_media(MediaDevices*, Camera::StreamRequest const*, WebIDL::Promise*);
 }
 
 static Optional<StringView> unsatisfied_required_video_constraint(VideoRequest const&, u32 width, u32 height, double frame_rate);
@@ -827,6 +828,85 @@ void web_media_devices_get_user_media(MediaDevices* media_devices, bool audio_re
         };
     }
     media_devices->get_user_media(*promise, audio_requested, device_id_constraint_from_abi(audio_device_id_constraint), move(requested_video));
+}
+
+void web_media_devices_get_display_media(MediaDevices* media_devices, Camera::StreamRequest const* stream_request, WebIDL::Promise* promise)
+{
+    auto request = *stream_request;
+    request.width = min(request.width, Camera::MAXIMUM_PICTURE_DIMENSION);
+    request.height = min(request.height, Camera::MAXIMUM_PICTURE_DIMENSION);
+    media_devices->get_display_media(*promise, request);
+}
+
+// https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia
+void MediaDevices::get_display_media(GC::Ref<WebIDL::Promise> promise, Camera::StreamRequest stream_request)
+{
+    // NB: Bindings/Rust/src/media_capture/media_devices.rs runs steps 1 to 5.
+
+    // AD-HOC: As for getUserMedia(), a document that is not fully active captures nothing.
+    if (!m_window->associated_document().is_fully_active()) {
+        WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("Document is not fully active"_utf16));
+        return;
+    }
+
+    // 6. Let requestedMediaTypes be the set of media types in constraints with either a dictionary value or a value of
+    //    "true".
+    // 7. If the relevant global object of this does not have transient activation, ...
+    // 8. Let p be a new promise.
+    // 9. Run the following steps in parallel:
+    //    1. For each media type T in requestedMediaTypes, ...
+    //    2. Prompt the user to choose a display device, yielding a source device.
+    // NB: The desktop shows the user its screens and windows to choose from, and the choice is the permission.
+    auto& page = m_window->page();
+    // NB: The request is captured by its parts, which hold no cells.
+    page.request_display_capture(GC::create_function(heap(), GC::captures(GC::Ref(*this), promise, stream_request.width, stream_request.height, stream_request.frame_rate), [](auto& media_devices, auto& promise, auto& width, auto& height, auto& frame_rate, ByteString const& device_id) {
+        Camera::StreamRequest stream_request { .width = width, .height = height, .frame_rate = frame_rate };
+        HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+
+        //    5. If the result of the request is "denied", reject p with a new DOMException object whose name attribute
+        //       has the value "NotAllowedError" and abort these steps.
+        if (device_id.is_empty()) {
+            WebIDL::reject_promise(promise, WebIDL::NotAllowedError::create("Permission denied"_utf16));
+            return;
+        }
+        if (!media_devices->m_window->associated_document().is_fully_active()) {
+            WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("Document is not fully active"_utf16));
+            return;
+        }
+
+        auto source = CameraVideoSource::create();
+        source->open(media_devices->m_window->page(), device_id, stream_request, [media_devices = GC::Root(media_devices), promise = GC::Root(promise), source, device_id](ErrorOr<void> access) {
+            HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+
+            //    6. If a hardware error such as an OS/program/webpage lock prevents access, reject p with a new
+            //       DOMException object whose name attribute has the value "NotReadableError" and abort these steps.
+            if (access.is_error()) {
+                WebIDL::reject_promise(*promise, WebIDL::NotReadableError::create("The screen could not be captured"_utf16));
+                return;
+            }
+            if (!media_devices->m_window->associated_document().is_fully_active()) {
+                WebIDL::reject_promise(*promise, WebIDL::InvalidStateError::create("Document is not fully active"_utf16));
+                return;
+            }
+
+            //    10. Let stream be a new MediaStream object.
+            auto stream = MediaStream::create();
+
+            //    11. For each media type T in requestedMediaTypes, ...
+            //        1. Let track be the result of creating a MediaStreamTrack with grantedDevice and mediaDevices.
+            auto track = MediaStreamTrack::create(MediaStreamTrackKind::Video, "Screen"_utf16);
+            track->set_camera_settings(salted_identifier(media_devices->device_id_salt(), Utf16String::from_utf8_with_replacement_character(device_id.view())), source->width(), source->height(), source->frame_rate());
+            track->media().set_video_picture_source(source);
+
+            //        2. Add track to stream's track set.
+            stream->add_track(track);
+
+            // FIXME: 12. Run the ApplyConstraints algorithm on all tracks in stream with the appropriate constraints.
+
+            //    13. Resolve p with stream.
+            resolve_media_stream_promise(*promise, stream);
+        });
+    }));
 }
 
 // https://w3c.github.io/mediacapture-main/#dom-mediadevices-getusermedia

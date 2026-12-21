@@ -37,6 +37,8 @@ public:
     void capture_decided(u64 request_id, bool allowed);
     // The camera every tab's clients take for the default one, while it is there.
     void set_preferred_device(ByteString device_id);
+    // A cast the user chose to share with the tab, which its clients may open once, by the device ID this gives.
+    ErrorOr<ByteString> add_screen_cast(u64 tab_id, int pipewire_fd, u32 node_id);
 
 private:
     void report_devices();
@@ -46,6 +48,9 @@ private:
     // Notify the Browser when a label's first permitted stream starts or its last stream stops.
     void capture_started(u64 tab_id, u64 page_label);
     void capture_stopped(u64 tab_id, u64 page_label);
+    ErrorOr<NonnullOwnPtr<CameraStream>> open_screen_cast(u64 tab_id, ByteString const& device_id, Camera::StreamRequest, NonnullRefPtr<CameraStreamListener>);
+    // The cast is done with, and the Browser lets go of what the desktop gave it.
+    void release_screen_cast(ByteString const& device_id);
 
     OwnPtr<CameraBackend> m_backend;
     bool m_is_watching_devices { false };
@@ -61,6 +66,15 @@ private:
     HashMap<u64, Function<void(bool)>> m_pending_capture_decisions;
     u64 m_next_capture_request_id { 1 };
     HashMap<u64, HashMap<u64, size_t>> m_capturing_stream_counts;
+
+    struct ScreenCast {
+        u64 tab_id { 0 };
+        // Ours until a stream takes it.
+        int pipewire_fd { -1 };
+        u32 node_id { 0 };
+    };
+    HashMap<ByteString, ScreenCast> m_screen_casts;
+    u64 m_next_screen_cast_id { 1 };
 };
 
 }

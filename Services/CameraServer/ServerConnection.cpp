@@ -41,6 +41,8 @@ void ServerConnection::stream_gone(Stream& stream)
     stream.camera = nullptr;
     if (stream.may_capture && on_capture_stopped)
         on_capture_stopped(stream.page_label);
+    if (stream.is_screen_cast && on_screen_cast_stream_gone)
+        on_screen_cast_stream_gone(stream.device_id);
 }
 
 void ServerConnection::set_capture_permitted(bool permitted)
@@ -49,9 +51,17 @@ void ServerConnection::set_capture_permitted(bool permitted)
         return;
     m_capture_permitted = permitted;
     if (!permitted) {
-        for (auto& [stream_id, stream] : m_streams)
+        // A screen cast is the user's to end, and the camera permission has nothing to do with it.
+        Vector<u64> closed_stream_ids;
+        for (auto& [stream_id, stream] : m_streams) {
+            if (!stream.is_screen_cast)
+                closed_stream_ids.append(stream_id);
+        }
+        for (auto stream_id : closed_stream_ids) {
             async_capture_stream_closed(stream_id);
-        close_streams();
+            if (auto stream = m_streams.take(stream_id); stream.has_value())
+                stream_gone(*stream);
+        }
     }
     if (m_client_watches_devices)
         send_device_list();
@@ -102,6 +112,8 @@ void ServerConnection::create_capture_stream(u64 stream_id, ByteString device_id
     Stream stream;
     stream.generation = m_next_stream_generation++;
     stream.page_label = page_label;
+    stream.device_id = device_id;
+    stream.is_screen_cast = is_screen_cast && is_screen_cast(device_id);
     auto generation = stream.generation;
     m_streams.set(stream_id, move(stream));
     m_request_capture_permission(device_id, page_label, [weak_self = make_weak_ptr<ServerConnection>(), stream_id, generation, device_id, request](bool allowed) {
@@ -164,7 +176,7 @@ void ServerConnection::capture_permission_decided(u64 stream_id, u64 generation,
         request);
     stream->session = session;
 
-    auto camera = m_backend.open(device_id, request, session);
+    auto camera = stream->is_screen_cast ? open_screen_cast(device_id, request, session) : m_backend.open(device_id, request, session);
     if (camera.is_error()) {
         warnln("CameraServer: Unable to open a camera: {}", camera.error());
         fail(Camera::CaptureFailure::DeviceUnavailable);

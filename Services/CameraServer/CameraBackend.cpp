@@ -6,8 +6,15 @@
 
 #include <AK/AnyOf.h>
 #include <CameraServer/CameraBackend.h>
+#include <LibCore/System.h>
 
 namespace CameraServer {
+
+ErrorOr<NonnullOwnPtr<CameraStream>> CameraBackend::open_screen_cast(int pipewire_fd, u32, Camera::StreamRequest, NonnullRefPtr<CameraStreamListener>)
+{
+    (void)Core::System::close(pipewire_fd);
+    return Error::from_string_literal("This platform casts no screens");
+}
 
 Vector<Camera::DeviceInfo> with_preferred_default(Vector<Camera::DeviceInfo> devices, ByteString const& preferred_device_id)
 {

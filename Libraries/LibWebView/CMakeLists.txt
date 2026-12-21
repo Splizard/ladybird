@@ -183,7 +183,7 @@ if (LINUX OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     # keyring of the user over it too, and a passkey ceremony with a phone reaches the Bluetooth daemon over the system
     # bus.
     pkg_check_modules(DBUS REQUIRED IMPORTED_TARGET dbus-1)
-    list(APPEND SOURCES DBusEventLoopConnection.cpp DesktopPortal.cpp GeolocationProviderPortal.cpp NotificationBackendFreedesktop.cpp)
+    list(APPEND SOURCES DBusEventLoopConnection.cpp DesktopPortal.cpp GeolocationProviderPortal.cpp NotificationBackendFreedesktop.cpp ScreenCastPortal.cpp)
 endif()
 
 set(GENERATED_SOURCES ${CURRENT_LIB_GENERATED})

@@ -2804,6 +2804,15 @@ RefPtr<CanonicalDocument> WebContentPage::hosted_document_with_id(Web::HTML::Cro
     return found;
 }
 
+void WebContentPage::did_request_display_capture(u64 request_id)
+{
+    // The desktop asks the user which screen or window to share, if any, which is the whole of the permission.
+    client().start_display_capture([page = NonnullRefPtr(*this), request_id](ByteString device_id) {
+        if (page->is_open())
+            page->async_display_capture_request_completed(request_id, move(device_id));
+    });
+}
+
 void WebContentPage::did_request_permission(u64 request_id, Web::HTML::CrossProcessId document_id, Utf16String name, bool names_device)
 {
     auto permission_name = permission_name_from(name);

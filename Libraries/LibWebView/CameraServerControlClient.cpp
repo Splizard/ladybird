@@ -44,4 +44,10 @@ void CameraServerControlClient::capture_activity_changed(u64 tab_id, u64 page_la
         on_capture_activity_changed(tab_id, page_label, capturing);
 }
 
+void CameraServerControlClient::screen_cast_released(ByteString device_id)
+{
+    if (on_screen_cast_released)
+        on_screen_cast_released(device_id);
+}
+
 }

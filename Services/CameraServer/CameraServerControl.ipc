@@ -1,3 +1,4 @@
+#include <LibIPC/File.h>
 #include <LibIPC/TransportHandle.h>
 
 endpoint CameraServerControl
@@ -17,4 +18,9 @@ endpoint CameraServerControl
 
     // The answer to capture_requested.
     capture_decided(u64 request_id, bool allowed) =|
+
+    // A screen or window the user chose through the desktop's screen cast portal to share with the tab: the node of the
+    // cast on the PipeWire connection the portal opened. The tab's clients open it once, by the device ID. Synchronous,
+    // so that it is in place before the page is given the ID.
+    add_screen_cast(u64 tab_id, IPC::File pipewire_remote, u32 node_id) => (ByteString device_id)
 }

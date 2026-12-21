@@ -76,6 +76,7 @@ public:
     MediaTrackSupportedConstraints get_supported_constraints();
     void enumerate_devices(GC::Ref<WebIDL::Promise>);
     void get_user_media(GC::Ref<WebIDL::Promise>, bool audio_requested, Optional<DeviceIdConstraint>, Optional<VideoRequest>);
+    void get_display_media(GC::Ref<WebIDL::Promise>, Camera::StreamRequest);
 
 private:
     struct StoredDevice final {

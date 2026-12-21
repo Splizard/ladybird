@@ -1760,6 +1760,17 @@ void PageClient::permission_request_completed(u64 request_id, Web::Permissions::
     page().permission_request_completed(request_id, state);
 }
 
+bool PageClient::page_did_request_display_capture(u64 request_id)
+{
+    client().async_did_request_display_capture(m_id, request_id);
+    return true;
+}
+
+void PageClient::display_capture_request_completed(u64 request_id, ByteString const& device_id)
+{
+    page().display_capture_request_completed(request_id, device_id);
+}
+
 void PageClient::page_did_cancel_geolocation_position_request(u64 request_id)
 {
     client().async_did_cancel_geolocation_position_request(m_id, request_id);

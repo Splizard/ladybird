@@ -56,6 +56,9 @@
 #include <LibWebView/PictureInPictureManager.h>
 #include <LibWebView/RecordingNotificationBackend.h>
 #include <LibWebView/RequestServerManager.h>
+#if defined(AK_OS_LINUX) || defined(AK_OS_FREEBSD)
+#    include <LibWebView/ScreenCastPortal.h>
+#endif
 #include <LibWebView/ServiceWorkerRegistry.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentClient.h>
@@ -2033,10 +2036,23 @@ ErrorOr<void> WebContentClient::ensure_camera_server_controller()
     if (!preferred_camera().is_empty())
         m_camera_server_client->async_set_preferred_device(preferred_camera());
 
-    m_camera_server_client->on_capture_requested = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 request_id, ByteString const&, u64 page_label) {
+    // Casts shared with the last server went with it.
+    m_screen_casts.clear();
+
+    m_camera_server_client->on_capture_requested = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 request_id, ByteString const& device_id, u64 page_label) {
         auto self = weak_self.strong_ref();
-        if (self && tab_id == self->m_audio_tab_id)
-            self->decide_camera_capture_request(request_id, page_label);
+        if (!self || tab_id != self->m_audio_tab_id)
+            return;
+        // The user chose the screen to share with the tab through the desktop, which is all the permission it needs.
+        if (self->m_screen_casts.contains(device_id)) {
+            self->m_camera_server_client->async_capture_decided(request_id, true);
+            return;
+        }
+        self->decide_camera_capture_request(request_id, page_label);
+    };
+    m_camera_server_client->on_screen_cast_released = [weak_self = make_weak_ptr<WebContentClient>()](ByteString const& device_id) {
+        if (auto self = weak_self.strong_ref())
+            self->m_screen_casts.remove(device_id);
     };
     m_camera_server_client->on_capture_activity_changed = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 page_label, bool capturing) {
         auto self = weak_self.strong_ref();
@@ -2054,6 +2070,7 @@ ErrorOr<void> WebContentClient::ensure_camera_server_controller()
             return;
         self->m_camera_capturing_labels.clear();
         self->update_camera_capture_indicators();
+        self->m_screen_casts.clear();
     };
 
     // A server that isn't told everything gets no clients; the next attempt starts over with another.
@@ -2097,6 +2114,42 @@ void WebContentClient::update_camera_capture_permission()
         return;
     if (auto result = tell_camera_server_of_capture_permission(); result.is_error())
         warnln("Unable to update the CameraServer's capture permission: {}", result.error());
+}
+
+void WebContentClient::start_display_capture(Function<void(ByteString device_id)> on_complete)
+{
+#if defined(AK_OS_LINUX) || defined(AK_OS_FREEBSD)
+    start_screen_cast_through_portal([weak_self = make_weak_ptr<WebContentClient>(), on_complete = move(on_complete)](ErrorOr<NonnullRefPtr<ScreenCast>> result) mutable {
+        auto self = weak_self.strong_ref();
+        if (!self || result.is_error()) {
+            if (result.is_error() && !(result.error().is_errno() && result.error().code() == EPERM))
+                warnln("Unable to share a screen: {}", result.error());
+            on_complete({});
+            return;
+        }
+        auto cast = result.release_value();
+        if (auto connected = self->ensure_camera_server_controller(); connected.is_error()) {
+            warnln("Unable to share a screen: {}", connected.error());
+            on_complete({});
+            return;
+        }
+        auto response = self->m_camera_server_client->send_sync_but_allow_failure<Messages::CameraServerControl::AddScreenCast>(self->m_audio_tab_id, IPC::File::adopt_fd(cast->take_pipewire_fd()), cast->node_id());
+        if (!response || response->device_id().is_empty()) {
+            on_complete({});
+            return;
+        }
+        auto device_id = response->take_device_id();
+        // The desktop's end of the cast ends the stream of it too, which releases it.
+        cast->on_closed = [weak_self, device_id] {
+            if (auto self = weak_self.strong_ref())
+                self->m_screen_casts.remove(device_id);
+        };
+        self->m_screen_casts.set(device_id, move(cast));
+        on_complete(device_id);
+    });
+#else
+    on_complete({});
+#endif
 }
 
 Vector<Camera::DeviceInfo> WebContentClient::camera_devices() const

@@ -12,8 +12,8 @@ use ak::Utf16String;
 use libjs_rust::api::Vm;
 
 use super::media_stream_constraints::{
-    BooleanOrMediaTrackConstraints, ConstrainDOMString, ConstrainDouble, ConstrainULong, MediaStreamConstraints,
-    MediaTrackConstraints,
+    BooleanOrMediaTrackConstraints, ConstrainDOMString, ConstrainDouble, ConstrainULong, DisplayMediaStreamOptions,
+    MediaStreamConstraints, MediaTrackConstraints,
 };
 use crate::bindings::conversions::{CppInterface, DOMStringOrDOMStringSequence};
 use crate::bindings::cpp_cell::CppCell;
@@ -54,6 +54,11 @@ unsafe extern "C" {
         audio_requested: bool,
         audio_device_id_constraint: Option<&DeviceIdConstraintAbi<'_>>,
         video_request: Option<&VideoRequestAbi<'_>>,
+        promise: *mut c_void,
+    );
+    fn web_media_devices_get_display_media(
+        media_devices: *mut c_void,
+        stream_request: &StreamRequest,
         promise: *mut c_void,
     );
 }
@@ -275,4 +280,59 @@ pub(crate) fn run_get_user_media_steps(
             }
         });
     });
+}
+
+/// https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia
+pub(crate) fn get_display_media(
+    this: &CppInterface,
+    cx: &BrandedCallContext<'_>,
+    promise: StoredPromise,
+    options: DisplayMediaStreamOptions,
+) -> WebIdlResult<()> {
+    let vm = cx.vm();
+
+    // FIXME: 2. If the relevant global object of this does not have transient activation, return a promise rejected
+    //           with a DOMException object whose name attribute has the value InvalidStateError.
+
+    // 4. If options.video is present and has the value false, return a promise rejected with a newly created TypeError.
+    let no_constraints = MediaTrackConstraints::default();
+    let Some(video) = requested_constraints(&options.video, &no_constraints) else {
+        promise.reject_with_exception(vm, Exception::type_error("Video must be requested"));
+        return Ok(());
+    };
+
+    // 5. For each member present in constraints whose value, value, is a dictionary, run the following steps:
+    //    1. If value contains a member named advanced, return a promise rejected with a newly created TypeError.
+    //    2. If value contains a member named either min or exact, return a promise rejected with a newly created
+    //       TypeError.
+    let width = constrain_range(video.parent.width.as_ref());
+    let height = constrain_range(video.parent.height.as_ref());
+    let frame_rate = constrain_range(video.parent.frame_rate.as_ref());
+    if video.advanced.is_some()
+        || [width, height, frame_rate]
+            .iter()
+            .any(|constraint| constraint.min.is_some() || constraint.exact.is_some())
+    {
+        promise.reject_with_exception(
+            vm,
+            Exception::type_error("Screen capture takes neither advanced, min nor exact constraints"),
+        );
+        return Ok(());
+    }
+
+    // NB: A screen is captured at its size, unless the page asks for less. A max is what a page wants at most, which is
+    //     as close to the ideal as a screen gets: larger screens are scaled down to it.
+    let stream_request = stream_request_from(width, height, frame_rate);
+
+    // FIXME: Capture audio where options.audio asks for it.
+
+    // SAFETY: The MediaDevices and the promise are live, and the request is lent for the call.
+    unsafe {
+        web_media_devices_get_display_media(
+            this.cell().as_ptr(),
+            &stream_request,
+            promise.raw().as_ptr().cast(),
+        );
+    }
+    Ok(())
 }

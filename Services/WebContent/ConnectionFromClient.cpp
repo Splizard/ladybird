@@ -3644,6 +3644,12 @@ void ConnectionFromClient::permission_request_completed(Web::PageId page_id, u64
         page->permission_request_completed(request_id, state);
 }
 
+void ConnectionFromClient::display_capture_request_completed(Web::PageId page_id, u64 request_id, ByteString device_id)
+{
+    if (auto page = this->page(page_id); page.has_value())
+        page->display_capture_request_completed(request_id, device_id);
+}
+
 void ConnectionFromClient::did_answer_extension_popup_request_for_testing(Web::PageId page_id, u64 request_id, String answer)
 {
     if (auto page = this->page(page_id); page.has_value())

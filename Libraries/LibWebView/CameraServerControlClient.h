@@ -30,6 +30,8 @@ public:
     Function<void(u64 tab_id, u64 page_label, bool capturing)> on_capture_activity_changed;
     // The cameras by name as the CameraServer last told of them, the default one marked.
     Vector<Camera::DeviceInfo> const& devices() const { return m_devices; }
+    // The CameraServer is done with the screen cast of this device ID.
+    Function<void(ByteString const& device_id)> on_screen_cast_released;
     // All capture streams are lost with the server.
     Function<void()> on_death;
 
@@ -38,6 +40,7 @@ private:
     virtual void capture_requested(u64 tab_id, u64 request_id, ByteString device_id, u64 page_label) override;
     virtual void capture_activity_changed(u64 tab_id, u64 page_label, bool capturing) override;
     virtual void devices_changed(Vector<Camera::DeviceInfo> devices) override;
+    virtual void screen_cast_released(ByteString device_id) override;
 
     Vector<Camera::DeviceInfo> m_devices;
 };

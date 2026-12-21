@@ -13,4 +13,8 @@ endpoint CameraServerControlClient
     // A capture stream of the tab with this label may capture, or the last such stream is gone. Nothing about what the
     // camera delivers counts.
     capture_activity_changed(u64 tab_id, u64 page_label, bool capturing) =|
+
+    // A screen cast is done with: its stream is gone, or it was never opened before its tab went. The Browser closes the
+    // portal's session, which takes the desktop's word that the screen is shared away.
+    screen_cast_released(ByteString device_id) =|
 }

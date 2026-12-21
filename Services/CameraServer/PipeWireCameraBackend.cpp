@@ -7,9 +7,11 @@
 #include <AK/Atomic.h>
 #include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/OwnPtr.h>
 #include <AK/QuickSort.h>
 #include <CameraServer/CameraBackend.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/System.h>
 #include <LibCore/Timer.h>
 
 #pragma GCC diagnostic push
@@ -79,6 +81,21 @@ Optional<PixelFormat> pixel_format_from(u32 spa_format)
     }
 }
 
+// Screens are cast in RGB, with alpha or with padding in its place, which is the same to the conversion.
+Optional<PixelFormat> screen_pixel_format_from(u32 spa_format)
+{
+    switch (spa_format) {
+    case SPA_VIDEO_FORMAT_BGRA:
+    case SPA_VIDEO_FORMAT_BGRx:
+        return PixelFormat::BGRA;
+    case SPA_VIDEO_FORMAT_RGBA:
+    case SPA_VIDEO_FORMAT_RGBx:
+        return PixelFormat::RGBA;
+    default:
+        return pixel_format_from(spa_format);
+    }
+}
+
 u32 spa_format_from(PixelFormat format)
 {
     switch (format) {
@@ -90,6 +107,8 @@ u32 spa_format_from(PixelFormat format)
         return SPA_VIDEO_FORMAT_YUY2;
     case PixelFormat::BGRA:
         return SPA_VIDEO_FORMAT_BGRA;
+    case PixelFormat::RGBA:
+        return SPA_VIDEO_FORMAT_RGBA;
     }
     VERIFY_NOT_REACHED();
 }
@@ -268,21 +287,7 @@ public:
         if (!m_stream)
             return Error::from_errno(errno);
 
-        static constexpr pw_stream_events stream_events = [] {
-            pw_stream_events events {};
-            events.version = PW_VERSION_STREAM_EVENTS;
-            events.state_changed = [](void* data, pw_stream_state, pw_stream_state state, char const* error) {
-                static_cast<PipeWireStream*>(data)->state_changed(state, error);
-            };
-            events.param_changed = [](void* data, u32 id, spa_pod const* param) {
-                static_cast<PipeWireStream*>(data)->param_changed(id, param);
-            };
-            events.process = [](void* data) {
-                static_cast<PipeWireStream*>(data)->process();
-            };
-            return events;
-        }();
-        pw_stream_add_listener(m_stream, &m_stream_listener, &stream_events, this);
+        add_stream_listener();
 
         // Request an exact size; a range would let the camera pick its first listed size, usually its largest.
         u8 buffer[1024];
@@ -309,6 +314,51 @@ public:
         return {};
     }
 
+    // With the loop locked. The screen cast portal's connection shows the cast's node alone, which gives its pictures at
+    // the size of the screen or window, in whichever of these formats the compositor has.
+    ErrorOr<void> connect_to_screen(pw_core* core, u32 node_id, Camera::StreamRequest request)
+    {
+        static constexpr u32 MAXIMUM_FRAME_RATE = 120;
+        m_is_screen = true;
+
+        // NB: The portal names the cast by its node's ID, which target.object takes for a serial number or a name, so the
+        //     stream is connected to it by the ID instead.
+        auto* properties = pw_properties_new(
+            PW_KEY_MEDIA_TYPE, "Video",
+            PW_KEY_MEDIA_CATEGORY, "Capture",
+            PW_KEY_MEDIA_ROLE, "Screen",
+            nullptr);
+        m_stream = pw_stream_new(core, "Ladybird screen cast", properties);
+        if (!m_stream)
+            return Error::from_errno(errno);
+        add_stream_listener();
+
+        u8 buffer[1024];
+        spa_pod_builder builder;
+        spa_pod_builder_init(&builder, buffer, sizeof(buffer));
+        spa_rectangle default_size { DEFAULT_WIDTH, DEFAULT_HEIGHT };
+        spa_rectangle minimum_size { 1, 1 };
+        spa_rectangle maximum_size { Camera::MAXIMUM_PICTURE_DIMENSION, Camera::MAXIMUM_PICTURE_DIMENSION };
+        // A screen is cast as often as it changes, which may be not at all for a while.
+        spa_fraction frame_rate { request.frame_rate ? clamp(request.frame_rate, 1u, MAXIMUM_FRAME_RATE) : DEFAULT_FRAME_RATE, 1 };
+        spa_fraction minimum_frame_rate { 0, 1 };
+        spa_fraction maximum_frame_rate { MAXIMUM_FRAME_RATE, 1 };
+        spa_pod const* parameters[1];
+        parameters[0] = static_cast<spa_pod const*>(spa_pod_builder_add_object(&builder,
+            SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+            SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+            SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+            SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(7, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_I420, SPA_VIDEO_FORMAT_NV12),
+            SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&default_size, &minimum_size, &maximum_size),
+            SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&frame_rate, &minimum_frame_rate, &maximum_frame_rate)));
+
+        // NB: The cast is of the node that was chosen, so it ends, rather than moves, when that goes.
+        auto flags = static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_DONT_RECONNECT);
+        if (auto result = pw_stream_connect(m_stream, PW_DIRECTION_INPUT, node_id, flags, parameters, 1); result < 0)
+            return Error::from_errno(-result);
+        return {};
+    }
+
     virtual ~PipeWireStream() override
     {
         // The loop's thread is in none of the callbacks while this holds its lock, and in none of them ever after.
@@ -326,6 +376,25 @@ public:
     }
 
 private:
+    void add_stream_listener()
+    {
+        static constexpr pw_stream_events stream_events = [] {
+            pw_stream_events events {};
+            events.version = PW_VERSION_STREAM_EVENTS;
+            events.state_changed = [](void* data, pw_stream_state, pw_stream_state state, char const* error) {
+                static_cast<PipeWireStream*>(data)->state_changed(state, error);
+            };
+            events.param_changed = [](void* data, u32 id, spa_pod const* param) {
+                static_cast<PipeWireStream*>(data)->param_changed(id, param);
+            };
+            events.process = [](void* data) {
+                static_cast<PipeWireStream*>(data)->process();
+            };
+            return events;
+        }();
+        pw_stream_add_listener(m_stream, &m_stream_listener, &stream_events, this);
+    }
+
     void state_changed(pw_stream_state state, char const* error)
     {
         if (state == PW_STREAM_STATE_ERROR) {
@@ -346,7 +415,7 @@ private:
             m_listener->ended();
             return;
         }
-        auto format = pixel_format_from(info.format);
+        auto format = m_is_screen ? screen_pixel_format_from(info.format) : pixel_format_from(info.format);
         if (!format.has_value()) {
             m_listener->ended();
             return;
@@ -394,7 +463,8 @@ private:
             // The chunk's offset is to be taken modulo the data's maxsize, and its frame has to fit in what is left.
             auto offset = data.maxsize != 0 ? chunk.offset % data.maxsize : 0;
             auto size = min(chunk.size, data.maxsize - offset);
-            auto bytes_per_row = chunk.stride > 0 ? static_cast<size_t>(chunk.stride) : static_cast<size_t>(m_format == PixelFormat::YUY2 ? m_width * 2 : m_width);
+            auto bytes_per_pixel = m_format == PixelFormat::YUY2 ? 2u : (m_format == PixelFormat::BGRA || m_format == PixelFormat::RGBA) ? 4u : 1u;
+            auto bytes_per_row = chunk.stride > 0 ? static_cast<size_t>(chunk.stride) : static_cast<size_t>(m_width) * bytes_per_pixel;
             if (!(chunk.flags & SPA_CHUNK_FLAG_CORRUPTED) && size > 0) {
                 m_listener->frame_arrived(RawFrame {
                     .format = m_format,
@@ -416,6 +486,7 @@ private:
     PixelFormat m_format { PixelFormat::I420 };
     u32 m_width { 0 };
     u32 m_height { 0 };
+    bool m_is_screen { false };
 };
 
 class PipeWireCameras final : public CameraBackend {
@@ -485,7 +556,62 @@ public:
         return adopt_own<CameraStream>(*new TrackedStream(*this, move(stream)));
     }
 
+    virtual ErrorOr<NonnullOwnPtr<CameraStream>> open_screen_cast(int pipewire_fd, u32 node_id, Camera::StreamRequest request, NonnullRefPtr<CameraStreamListener> listener) override
+    {
+        if (auto result = ensure_loop(); result.is_error()) {
+            (void)Core::System::close(pipewire_fd);
+            return result.release_error();
+        }
+
+        OwnPtr<PipeWireStream> stream = make<PipeWireStream>(m_loop, move(listener));
+        pw_thread_loop_lock(m_loop);
+        pw_core* core = nullptr;
+        auto result = [&]() -> ErrorOr<void> {
+            // The connection is the cast's own, and closing it is what lets the compositor go of the cast.
+            core = pw_context_connect_fd(m_context, pipewire_fd, nullptr, 0);
+            if (!core)
+                return Error::from_errno(errno);
+            TRY(stream->connect_to_screen(core, node_id, request));
+            return {};
+        }();
+        pw_thread_loop_unlock(m_loop);
+        if (result.is_error()) {
+            stream = nullptr;
+            if (core) {
+                pw_thread_loop_lock(m_loop);
+                pw_core_disconnect(core);
+                pw_thread_loop_unlock(m_loop);
+            }
+            return result.release_error();
+        }
+        return adopt_own<CameraStream>(*new ScreenCastStream(m_loop, core, stream.release_nonnull()));
+    }
+
 private:
+    // A cast and the connection it came over, which go together.
+    class ScreenCastStream final : public CameraStream {
+    public:
+        ScreenCastStream(pw_thread_loop* loop, pw_core* core, NonnullOwnPtr<PipeWireStream> stream)
+            : m_loop(loop)
+            , m_core(core)
+            , m_stream(move(stream))
+        {
+        }
+
+        virtual ~ScreenCastStream() override
+        {
+            m_stream = nullptr;
+            pw_thread_loop_lock(m_loop);
+            pw_core_disconnect(m_core);
+            pw_thread_loop_unlock(m_loop);
+        }
+
+    private:
+        pw_thread_loop* m_loop { nullptr };
+        pw_core* m_core { nullptr };
+        OwnPtr<PipeWireStream> m_stream;
+    };
+
     // Keeps the list of open streams, which hear when the daemon goes.
     class TrackedStream final : public CameraStream {
     public:
@@ -518,11 +644,8 @@ private:
             nullptr);
     }
 
-    ErrorOr<void> ensure_connected()
+    ErrorOr<void> ensure_loop()
     {
-        if (m_is_connected)
-            return {};
-
         if (!m_context) {
             m_loop = pw_thread_loop_new("Camera", nullptr);
             if (!m_loop)
@@ -542,6 +665,14 @@ private:
                 return Error::from_errno(-result);
             m_is_running = true;
         }
+        return {};
+    }
+
+    ErrorOr<void> ensure_connected()
+    {
+        if (m_is_connected)
+            return {};
+        TRY(ensure_loop());
 
         pw_thread_loop_lock(m_loop);
         auto result = [&]() -> ErrorOr<void> {

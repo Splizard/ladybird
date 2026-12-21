@@ -47,4 +47,12 @@ void ControlConnection::capture_decided(u64 request_id, bool allowed)
     Tabs::the().capture_decided(request_id, allowed);
 }
 
+Messages::CameraServerControl::AddScreenCastResponse ControlConnection::add_screen_cast(u64 tab_id, IPC::File pipewire_remote, u32 node_id)
+{
+    auto device_id = Tabs::the().add_screen_cast(tab_id, pipewire_remote.take_fd(), node_id);
+    if (device_id.is_error())
+        return ByteString {};
+    return device_id.release_value();
+}
+
 }

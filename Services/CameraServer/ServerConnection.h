@@ -36,6 +36,12 @@ public:
     Function<void(u64 page_label)> on_capture_started;
     Function<void(u64 page_label)> on_capture_stopped;
 
+    // Whether the device is a screen cast of the client's tab, which opens it in place of the backend, and hears when
+    // its stream is gone.
+    Function<bool(ByteString const& device_id)> is_screen_cast;
+    Function<ErrorOr<NonnullOwnPtr<CameraStream>>(ByteString const& device_id, Camera::StreamRequest, NonnullRefPtr<CameraStreamListener>)> open_screen_cast;
+    Function<void(ByteString const& device_id)> on_screen_cast_stream_gone;
+
     // Whether the Browser says the client's tab holds the camera permission. Without it the client learns of the
     // cameras by their existence alone, and the capture streams it has are closed.
     void set_capture_permitted(bool);
@@ -58,6 +64,8 @@ private:
         // Tells this stream from one the client later makes under the same ID.
         u64 generation { 0 };
         u64 page_label { 0 };
+        ByteString device_id;
+        bool is_screen_cast { false };
         bool may_capture { false };
         // Whether the client has been told the camera is open.
         bool is_open { false };

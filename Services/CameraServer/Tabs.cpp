@@ -7,6 +7,7 @@
 #include <AK/NeverDestroyed.h>
 #include <CameraServer/ControlConnection.h>
 #include <CameraServer/Tabs.h>
+#include <LibCore/System.h>
 #include <LibIPC/Transport.h>
 
 namespace CameraServer {
@@ -79,6 +80,16 @@ ErrorOr<IPC::TransportHandle> Tabs::connect_client(u64 tab_id)
     connection->on_capture_stopped = [tab_id](u64 page_label) {
         Tabs::the().capture_stopped(tab_id, page_label);
     };
+    connection->is_screen_cast = [tab_id](ByteString const& device_id) {
+        auto screen_cast = Tabs::the().m_screen_casts.get(device_id);
+        return screen_cast.has_value() && screen_cast->tab_id == tab_id;
+    };
+    connection->open_screen_cast = [tab_id](ByteString const& device_id, Camera::StreamRequest request, NonnullRefPtr<CameraStreamListener> listener) {
+        return Tabs::the().open_screen_cast(tab_id, device_id, request, move(listener));
+    };
+    connection->on_screen_cast_stream_gone = [](ByteString const& device_id) {
+        Tabs::the().release_screen_cast(device_id);
+    };
     if (m_devices.has_value())
         connection->set_devices(with_preferred_default(*m_devices, m_preferred_device_id));
     m_tabs.ensure(tab_id).set(client_id, move(connection));
@@ -149,8 +160,46 @@ void Tabs::connection_died(u64 tab_id, int client_id)
     if (!connections.has_value())
         return;
     connections->remove(client_id);
-    if (connections->is_empty())
-        m_tabs.remove(tab_id);
+    if (!connections->is_empty())
+        return;
+    m_tabs.remove(tab_id);
+
+    // Nobody is left to open the tab's casts.
+    Vector<ByteString> abandoned;
+    for (auto const& [device_id, screen_cast] : m_screen_casts) {
+        if (screen_cast.tab_id == tab_id)
+            abandoned.append(device_id);
+    }
+    for (auto const& device_id : abandoned)
+        release_screen_cast(device_id);
+}
+
+ErrorOr<ByteString> Tabs::add_screen_cast(u64 tab_id, int pipewire_fd, u32 node_id)
+{
+    auto device_id = ByteString::formatted("screen:{}", m_next_screen_cast_id++);
+    m_screen_casts.set(device_id, ScreenCast { .tab_id = tab_id, .pipewire_fd = pipewire_fd, .node_id = node_id });
+    return device_id;
+}
+
+ErrorOr<NonnullOwnPtr<CameraStream>> Tabs::open_screen_cast(u64 tab_id, ByteString const& device_id, Camera::StreamRequest request, NonnullRefPtr<CameraStreamListener> listener)
+{
+    auto screen_cast = m_screen_casts.get(device_id);
+    if (!screen_cast.has_value() || screen_cast->tab_id != tab_id || screen_cast->pipewire_fd < 0)
+        return Error::from_string_literal("No such screen cast");
+    // A cast is opened once; its stream takes the connection with it.
+    auto pipewire_fd = exchange(screen_cast->pipewire_fd, -1);
+    return m_backend->open_screen_cast(pipewire_fd, screen_cast->node_id, request, move(listener));
+}
+
+void Tabs::release_screen_cast(ByteString const& device_id)
+{
+    auto screen_cast = m_screen_casts.take(device_id);
+    if (!screen_cast.has_value())
+        return;
+    if (screen_cast->pipewire_fd >= 0)
+        (void)Core::System::close(screen_cast->pipewire_fd);
+    if (auto control_connection = m_control_connection.strong_ref())
+        control_connection->async_screen_cast_released(device_id);
 }
 
 }

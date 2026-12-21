@@ -76,6 +76,8 @@
 
 namespace WebView {
 
+class ScreenCast;
+
 class ViewImplementation;
 
 class WEBVIEW_API WebContentClient final
@@ -235,6 +237,9 @@ public:
     void update_camera_capture_permission();
     // The cameras by name, the default one marked, if the process has looked for cameras; none otherwise.
     Vector<Camera::DeviceInfo> camera_devices() const;
+    // Asks the desktop to let the user choose a screen or window to share with the tab, and gives the device ID its
+    // pages open the cast by, or nothing if the user refused or the desktop can't.
+    void start_display_capture(Function<void(ByteString device_id)>);
     // The camera the user chose, which every process's pages get from here on when they name none. It lasts as long as
     // the browser runs.
     // FIXME: Keep it with the settings, and offer the choice there too.
@@ -442,6 +447,9 @@ private:
     bool m_camera_capture_permitted { false };
     // The labels the CameraServer holds capture streams for, which the renderer chose.
     HashTable<u64> m_camera_capturing_labels;
+    // The screen casts the user shared with the tab, by the CameraServer's device IDs for them, until it is done with
+    // them. Letting go of one ends it.
+    HashMap<ByteString, NonnullRefPtr<ScreenCast>> m_screen_casts;
     RefPtr<Core::Timer> m_detached_page_close_timer;
 
     bool all_tabs_are_hidden() const;
