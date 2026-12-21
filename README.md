@@ -48,6 +48,15 @@ Calls on sites such as Discord dropped the audio of the people in them:
 - The start of what someone said after a pause was cut off, for longer the longer the pause.
 - When a sender's clock fell behind, or the page was busy, received audio could go silent for minutes at a time.
 
+## Screen sharing
+
+Pages can share a screen or window with `navigator.mediaDevices.getDisplayMedia()`, which Discord's Share Your Screen
+uses. On Linux the desktop's screen cast portal asks which screen or window to share, and the CameraServer streams it
+from PipeWire. Only the picture is shared: the sound of a screen or window isn't captured yet.
+
+The CameraServer's sandbox also lets it load the system's PipeWire modules and plugins, and run on musl, so cameras work
+in builds against the system's PipeWire.
+
 ## License
 
 Ladybird is licensed under a 2-clause BSD license.
