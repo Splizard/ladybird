@@ -56,6 +56,7 @@
 #include <LibWebView/PictureInPictureManager.h>
 #include <LibWebView/RecordingNotificationBackend.h>
 #include <LibWebView/RequestServerManager.h>
+#include <LibAudio/RecordStream.h>
 #if defined(AK_OS_LINUX) || defined(AK_OS_FREEBSD)
 #    include <LibWebView/ScreenCastPortal.h>
 #endif
@@ -1700,10 +1701,16 @@ ErrorOr<void> WebContentClient::ensure_audio_server_controller()
 
 ErrorOr<void> WebContentClient::initialize_audio_server_controller()
 {
-    m_audio_server_client->on_capture_requested = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 request_id, ByteString const&, Audio::PlaybackGroupId group) {
+    m_audio_server_client->on_capture_requested = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 request_id, ByteString const& device_id, Audio::PlaybackGroupId group) {
         auto self = weak_self.strong_ref();
-        if (self && tab_id == self->m_audio_tab_id)
-            self->decide_audio_capture_request(request_id, group);
+        if (!self || tab_id != self->m_audio_tab_id)
+            return;
+        // The sound of the system goes with a screen the user shares with the tab, and with nothing else.
+        if (device_id == Audio::SYSTEM_AUDIO_DEVICE_ID) {
+            self->m_audio_server_client->async_capture_decided(request_id, !self->m_screen_casts.is_empty());
+            return;
+        }
+        self->decide_audio_capture_request(request_id, group);
     };
     m_audio_server_activity.watch(
         *m_audio_server_client,

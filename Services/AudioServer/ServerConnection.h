@@ -86,6 +86,8 @@ private:
         PlaybackGroupId group;
         Optional<CaptureSubscriberId> subscriber_id;
         bool may_capture { false };
+        // The sound of a shared screen, which the microphone permission has nothing to do with.
+        bool is_system_audio { false };
     };
     void record_stream_gone(RecordStreamState const&);
 

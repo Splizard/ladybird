@@ -19,6 +19,9 @@
 
 namespace Audio {
 
+// What every program on the system plays, other than Ladybird itself, as a screen shared with its sound captures it.
+static constexpr auto SYSTEM_AUDIO_DEVICE_ID = "ladybird:system-audio"sv;
+
 // A cross-platform interface for capturing audio from an input device. Implementations
 // deliver interleaved float32 samples matching the sample specification passed alongside
 // them. The callback is invoked on a thread owned by the audio backend; it must hand the

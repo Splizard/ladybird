@@ -292,11 +292,27 @@ ErrorOr<void> PulseAudioContext::watch_devices(Function<void()> on_devices_chang
     auto locker = main_loop_locker();
     m_on_devices_changed = move(on_devices_changed);
     m_on_connection_lost = move(on_connection_lost);
+    m_watches_devices = true;
+    return wait_for_operation(update_subscription(), "Subscribing to PulseAudio device changes failed"sv);
+}
 
+pa_operation* PulseAudioContext::update_subscription()
+{
     pa_context_set_subscribe_callback(
         m_context, [](pa_context*, pa_subscription_event_type_t event_type, uint32_t, void* user_data) {
             auto& context = *static_cast<PulseAudioContext*>(user_data);
             auto facility = event_type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
+            if (facility == PA_SUBSCRIPTION_EVENT_SINK_INPUT) {
+                // A listener may remove itself, or another, as it runs.
+                Vector<u64> listener_ids;
+                for (auto const& [id, listener] : context.m_sink_input_listeners)
+                    listener_ids.append(id);
+                for (auto id : listener_ids) {
+                    if (auto listener = context.m_sink_input_listeners.get(id); listener.has_value())
+                        (*listener)();
+                }
+                return;
+            }
             auto change = event_type & PA_SUBSCRIPTION_EVENT_TYPE_MASK;
             // A sink or source "change" is mostly volume; only the server's defaults changing counts.
             bool is_device_change = facility == PA_SUBSCRIPTION_EVENT_SERVER || change != PA_SUBSCRIPTION_EVENT_CHANGE;
@@ -305,13 +321,36 @@ ErrorOr<void> PulseAudioContext::watch_devices(Function<void()> on_devices_chang
         },
         this);
 
-    auto mask = static_cast<pa_subscription_mask_t>(PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE | PA_SUBSCRIPTION_MASK_SERVER);
-    auto* operation = pa_context_subscribe(
-        m_context, mask, [](pa_context*, int, void* user_data) {
+    u32 mask = 0;
+    if (m_watches_devices)
+        mask |= PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE | PA_SUBSCRIPTION_MASK_SERVER;
+    if (!m_sink_input_listeners.is_empty())
+        mask |= PA_SUBSCRIPTION_MASK_SINK_INPUT;
+    return pa_context_subscribe(
+        m_context, static_cast<pa_subscription_mask_t>(mask), [](pa_context*, int, void* user_data) {
             static_cast<PulseAudioContext*>(user_data)->signal_to_wake();
         },
         this);
-    return wait_for_operation(operation, "Subscribing to PulseAudio device changes failed"sv);
+}
+
+ErrorOr<u64> PulseAudioContext::add_sink_input_listener(Function<void()> listener)
+{
+    auto id = m_next_sink_input_listener_id++;
+    auto had_listeners = !m_sink_input_listeners.is_empty();
+    m_sink_input_listeners.set(id, move(listener));
+    if (!had_listeners) {
+        if (auto* operation = update_subscription())
+            pa_operation_unref(operation);
+    }
+    return id;
+}
+
+void PulseAudioContext::remove_sink_input_listener(u64 id)
+{
+    if (!m_sink_input_listeners.remove(id) || !m_sink_input_listeners.is_empty())
+        return;
+    if (auto* operation = update_subscription())
+        pa_operation_unref(operation);
 }
 
 ErrorOr<void> PulseAudioContext::enumerate_audio_devices(Vector<AudioDeviceInfo>& inputs, Vector<AudioDeviceInfo>& outputs)

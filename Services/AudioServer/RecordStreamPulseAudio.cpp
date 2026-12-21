@@ -7,6 +7,7 @@
 #include <AK/ByteString.h>
 #include <AudioServer/PlatformAudio.h>
 #include <AudioServer/PulseAudioWrappers.h>
+#include <AudioServer/SystemAudioCapture.h>
 #include <LibAudio/RecordStream.h>
 #include <LibCore/EventLoop.h>
 #include <LibThreading/Thread.h>
@@ -32,6 +33,9 @@ private:
 
 static ErrorOr<NonnullRefPtr<RecordStream>> create_pulse_audio_record_stream(SampleSpecification const& specification, u32 fragment_size_bytes, ByteString device_name, RecordStream::RecordCallback callback)
 {
+    if (device_name == SYSTEM_AUDIO_DEVICE_ID)
+        return create_system_audio_capture(specification, move(callback));
+
     auto context = TRY(PulseAudioContext::the());
 
     auto pulse_stream = TRY(context->create_record_stream(specification, fragment_size_bytes,
@@ -51,6 +55,8 @@ NonnullRefPtr<RecordStream::CreatePromise> create_platform_record_stream(SampleS
     ByteString device_name;
     if (device_id.starts_with(pulse_source_prefix))
         device_name = device_id.substring_view(pulse_source_prefix.length());
+    else if (device_id == SYSTEM_AUDIO_DEVICE_ID)
+        device_name = device_id;
 
     if (!Core::EventLoop::is_running()) {
         auto stream_or_error = create_pulse_audio_record_stream(specification, fragment_size_bytes, move(device_name), move(callback));

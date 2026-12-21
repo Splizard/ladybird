@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn web_media_devices_get_display_media(
         media_devices: *mut c_void,
         stream_request: &StreamRequest,
+        audio_requested: bool,
         promise: *mut c_void,
     );
 }
@@ -324,13 +325,16 @@ pub(crate) fn get_display_media(
     //     as close to the ideal as a screen gets: larger screens are scaled down to it.
     let stream_request = stream_request_from(width, height, frame_rate);
 
-    // FIXME: Capture audio where options.audio asks for it.
+    // NB: The sound that goes with a screen is what the system plays, other than Ladybird, which the page asks for
+    //     with options.audio. Its constraints have nothing to choose between.
+    let audio_requested = requested_constraints(&options.audio, &no_constraints).is_some();
 
     // SAFETY: The MediaDevices and the promise are live, and the request is lent for the call.
     unsafe {
         web_media_devices_get_display_media(
             this.cell().as_ptr(),
             &stream_request,
+            audio_requested,
             promise.raw().as_ptr().cast(),
         );
     }

@@ -8,6 +8,7 @@
 #include <AK/Hex.h>
 #include <AK/Random.h>
 #include <LibAudio/AudioDevices.h>
+#include <LibAudio/RecordStream.h>
 #include <LibCamera/Devices.h>
 #include <LibCrypto/Authentication/HMAC.h>
 #include <LibGC/Heap.h>
@@ -67,7 +68,7 @@ struct VideoRequestABI {
 extern "C" {
 // Called by Bindings/Rust/src/media_capture/media_devices.rs.
 void web_media_devices_get_user_media(MediaDevices*, bool audio_requested, DeviceIdConstraintABI const* audio_device_id_constraint, VideoRequestABI const* video_request, WebIDL::Promise*);
-void web_media_devices_get_display_media(MediaDevices*, Camera::StreamRequest const*, WebIDL::Promise*);
+void web_media_devices_get_display_media(MediaDevices*, Camera::StreamRequest const*, bool audio_requested, WebIDL::Promise*);
 }
 
 static Optional<StringView> unsatisfied_required_video_constraint(VideoRequest const&, u32 width, u32 height, double frame_rate);
@@ -830,16 +831,16 @@ void web_media_devices_get_user_media(MediaDevices* media_devices, bool audio_re
     media_devices->get_user_media(*promise, audio_requested, device_id_constraint_from_abi(audio_device_id_constraint), move(requested_video));
 }
 
-void web_media_devices_get_display_media(MediaDevices* media_devices, Camera::StreamRequest const* stream_request, WebIDL::Promise* promise)
+void web_media_devices_get_display_media(MediaDevices* media_devices, Camera::StreamRequest const* stream_request, bool audio_requested, WebIDL::Promise* promise)
 {
     auto request = *stream_request;
     request.width = min(request.width, Camera::MAXIMUM_PICTURE_DIMENSION);
     request.height = min(request.height, Camera::MAXIMUM_PICTURE_DIMENSION);
-    media_devices->get_display_media(*promise, request);
+    media_devices->get_display_media(*promise, request, audio_requested);
 }
 
 // https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia
-void MediaDevices::get_display_media(GC::Ref<WebIDL::Promise> promise, Camera::StreamRequest stream_request)
+void MediaDevices::get_display_media(GC::Ref<WebIDL::Promise> promise, Camera::StreamRequest stream_request, bool audio_requested)
 {
     // NB: Bindings/Rust/src/media_capture/media_devices.rs runs steps 1 to 5.
 
@@ -859,7 +860,7 @@ void MediaDevices::get_display_media(GC::Ref<WebIDL::Promise> promise, Camera::S
     // NB: The desktop shows the user its screens and windows to choose from, and the choice is the permission.
     auto& page = m_window->page();
     // NB: The request is captured by its parts, which hold no cells.
-    page.request_display_capture(GC::create_function(heap(), GC::captures(GC::Ref(*this), promise, stream_request.width, stream_request.height, stream_request.frame_rate), [](auto& media_devices, auto& promise, auto& width, auto& height, auto& frame_rate, ByteString const& device_id) {
+    page.request_display_capture(GC::create_function(heap(), GC::captures(GC::Ref(*this), promise, stream_request.width, stream_request.height, stream_request.frame_rate, audio_requested), [](auto& media_devices, auto& promise, auto& width, auto& height, auto& frame_rate, auto& audio_requested, ByteString const& device_id) {
         Camera::StreamRequest stream_request { .width = width, .height = height, .frame_rate = frame_rate };
         HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
 
@@ -875,7 +876,7 @@ void MediaDevices::get_display_media(GC::Ref<WebIDL::Promise> promise, Camera::S
         }
 
         auto source = CameraVideoSource::create();
-        source->open(media_devices->m_window->page(), device_id, stream_request, [media_devices = GC::Root(media_devices), promise = GC::Root(promise), source, device_id](ErrorOr<void> access) {
+        source->open(media_devices->m_window->page(), device_id, stream_request, [media_devices = GC::Root(media_devices), promise = GC::Root(promise), source, device_id, audio_requested](ErrorOr<void> access) {
             HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
 
             //    6. If a hardware error such as an OS/program/webpage lock prevents access, reject p with a new
@@ -903,8 +904,28 @@ void MediaDevices::get_display_media(GC::Ref<WebIDL::Promise> promise, Camera::S
 
             // FIXME: 12. Run the ApplyConstraints algorithm on all tracks in stream with the appropriate constraints.
 
-            //    13. Resolve p with stream.
-            resolve_media_stream_promise(*promise, stream);
+            if (!audio_requested) {
+                //    13. Resolve p with stream.
+                resolve_media_stream_promise(*promise, stream);
+                return;
+            }
+
+            // NB: The sound that goes with the screen is what the system plays, other than Ladybird, which has the call
+            //     the screen is likely shared in among it. A system whose sound can't be captured shares the screen
+            //     alone, as the spec lets a user agent do.
+            auto audio_track = MediaStreamTrack::create(MediaStreamTrackKind::Audio, "System audio"_utf16);
+            auto system_audio_device_id = Utf16String::from_utf8_without_validation(Audio::SYSTEM_AUDIO_DEVICE_ID.bytes());
+            audio_track->set_microphone_settings(salted_identifier(media_devices->device_id_salt(), system_audio_device_id), 48000, 2);
+            audio_track->media().set_media_devices({}, *media_devices, system_audio_device_id);
+            audio_track->media().start_audio_capture(GC::create_function(GC::Heap::the(), GC::captures(promise, stream, audio_track), [](auto& promise, auto& stream, auto& audio_track, ErrorOr<void> access) {
+                HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+                if (access.is_error())
+                    audio_track->stop();
+                else
+                    stream->add_track(audio_track);
+                //    13. Resolve p with stream.
+                resolve_media_stream_promise(*promise, *stream);
+            }));
         });
     }));
 }

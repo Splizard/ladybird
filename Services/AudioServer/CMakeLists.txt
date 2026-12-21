@@ -38,6 +38,7 @@ if (LADYBIRD_AUDIO_BACKEND STREQUAL "PULSE")
         PlaybackStreamPulseAudio.cpp
         PulseAudioWrappers.cpp
         RecordStreamPulseAudio.cpp
+        SystemAudioCapturePulseAudio.cpp
     )
     target_compile_definitions(audioserverservice PRIVATE AUDIOSERVER_PLAYBACK_BACKEND=1 AUDIOSERVER_CAPTURE_BACKEND=1 AUDIOSERVER_DEVICE_WATCH=1)
     target_link_libraries(audioserverservice PRIVATE PkgConfig::PULSEAUDIO)

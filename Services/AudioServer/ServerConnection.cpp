@@ -8,6 +8,7 @@
 #include <AudioServer/ServerConnection.h>
 #include <LibAudio/RecordStreamFailure.h>
 #include <math.h>
+#include <LibAudio/RecordStream.h>
 
 namespace Audio {
 
@@ -59,9 +60,16 @@ void ServerConnection::set_capture_permitted(bool permitted)
         return;
     m_capture_permitted = permitted;
     if (!permitted) {
-        for (auto& [stream_id, stream] : m_record_streams)
+        Vector<u64> closed_stream_ids;
+        for (auto& [stream_id, stream] : m_record_streams) {
+            if (!stream.is_system_audio)
+                closed_stream_ids.append(stream_id);
+        }
+        for (auto stream_id : closed_stream_ids) {
             async_record_stream_closed(stream_id);
-        remove_record_streams();
+            if (auto stream = m_record_streams.take(stream_id); stream.has_value())
+                record_stream_gone(*stream);
+        }
     }
     if (m_client_watches_devices)
         send_device_list();
@@ -292,7 +300,7 @@ void ServerConnection::create_record_stream(u64 stream_id, ByteString device_id,
     }
 
     // The Browser rules on every request, so a client once allowed cannot simply start another.
-    m_record_streams.set(stream_id, RecordStreamState { .group = group, .subscriber_id = {}, .may_capture = false });
+    m_record_streams.set(stream_id, RecordStreamState { .group = group, .subscriber_id = {}, .may_capture = false, .is_system_audio = device_id == SYSTEM_AUDIO_DEVICE_ID });
     m_request_capture_permission(device_id, group, [weak_self = make_weak_ptr<ServerConnection>(), stream_id, device_id](bool allowed) {
         auto self = weak_self.strong_ref();
         if (self)

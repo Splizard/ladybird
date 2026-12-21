@@ -9,6 +9,8 @@
 #include <AK/Atomic.h>
 #include <AK/AtomicRefCounted.h>
 #include <AK/Error.h>
+#include <AK/Function.h>
+#include <AK/HashMap.h>
 #include <AK/NonnullRefPtr.h>
 #include <AK/Time.h>
 #include <AK/Vector.h>
@@ -82,9 +84,20 @@ public:
     ErrorOr<NonnullRefPtr<PulseAudioStream>> create_stream(OutputState, u32 target_latency_ms, PulseAudioDataRequestCallback, Function<void()> on_connection_lost);
     ErrorOr<NonnullRefPtr<PulseAudioRecordStream>> create_record_stream(SampleSpecification const&, u32 fragment_size_bytes, char const* device_name, PulseAudioRecordCallback);
 
+    // Invoked on the main-loop thread when a program's playback stream appears, goes, or changes. With the main loop
+    // locked.
+    ErrorOr<u64> add_sink_input_listener(Function<void()>);
+    void remove_sink_input_listener(u64);
+
+    pa_context* raw_context() { return m_context; }
+    pa_mainloop_api* raw_api() { return m_api; }
+
 private:
     friend class PulseAudioStream;
     friend class PulseAudioRecordStream;
+
+    // With the main loop locked.
+    pa_operation* update_subscription();
 
     PulseAudioContext*& nullable_instance();
     ErrorOr<void> wait_for_operation(pa_operation*, StringView error_message);
@@ -96,6 +109,9 @@ private:
     SampleSpecification m_device_sample_specification;
     Function<void()> m_on_devices_changed;
     Function<void()> m_on_connection_lost;
+    bool m_watches_devices { false };
+    HashMap<u64, Function<void()>> m_sink_input_listeners;
+    u64 m_next_sink_input_listener_id { 1 };
 };
 
 enum class PulseAudioStreamState {
